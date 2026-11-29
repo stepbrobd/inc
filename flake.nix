@@ -118,7 +118,6 @@
     noctalia-greeter.inputs.nixpkgs.follows = "nixpkgs";
     niks3.url = "github:mic92/niks3";
     niks3.inputs.nixpkgs.follows = "nixpkgs";
-    niks3.inputs.treefmt-nix.follows = "treefmt";
     nixvim.url = "github:nix-community/nixvim";
     nixvim.inputs.nixpkgs.follows = "nixpkgs";
     nixvim.inputs.flake-parts.follows = "parts";
