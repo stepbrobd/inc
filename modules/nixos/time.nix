@@ -45,7 +45,7 @@ in
 
       # NTS only servers
       networking.timeServers = lib.mkForce [
-        lib.blueprint.services.ntpd-rs.domain
+        # lib.blueprint.services.ntpd-rs.domain
         "time.cloudflare.com"
         "virginia.time.system76.com"
         "ohio.time.system76.com"
@@ -54,7 +54,6 @@ in
         "brazil.time.system76.com"
         "ntppool1.time.nl"
         "ntppool2.time.nl"
-        "nts.teambelgium.net"
         "nts.netnod.se"
       ];
 
@@ -68,18 +67,12 @@ in
         # client mode:
         # maybe add server capability in the future
         # once figure out how to setup anycast
-        settings.source = (
-          lib.map
-            (s: {
-              mode = "nts";
-              address = s;
-            })
-            config.networking.timeServers
-        ) ++ [{
-          enable-srv-resolution = true;
-          mode = "nts-pool";
-          address = "srv.sectime.org";
-        }];
+        settings.source = lib.map
+          (s: {
+            mode = "nts";
+            address = s;
+          })
+          config.networking.timeServers;
 
         metrics.enable = config.services.victoriametrics.enable;
         settings.observability = {
