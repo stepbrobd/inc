@@ -22,8 +22,8 @@ in
     gitleaks
     howfastly
     monocle
-    nix-output-monitor
     python3
+    rom
     yubikey-manager
   ])
   ++ (lib.optionals isGraphical [
