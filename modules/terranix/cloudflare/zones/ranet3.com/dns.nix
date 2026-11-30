@@ -30,6 +30,14 @@ in
         comment = "GitHub Pages";
       };
 
+      com_ranet3_gh_org_verification = {
+        type = "TXT";
+        proxied = false;
+        name = "_gh-ranet3-o";
+        content = ''"d9470be42a"'';
+        comment = "GitHub - Organization Verification";
+      };
+
       com_ranet3_google = {
         type = "TXT";
         proxied = false;
