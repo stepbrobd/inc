@@ -10,6 +10,7 @@
       force = true;
       source = (pkgs.formats.yaml { }).generate "omp.yaml" {
         dev.autoqa = false;
+        telemetry.otlpExportEnabled = false;
 
         marketplace.autoUpdate = "notify";
         startup = {

@@ -26,8 +26,12 @@
       worktree.bgIsolation = "none";
       enabledPlugins."superpowers@claude-plugins-official" = true;
 
-      env.CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES = "1";
-
+      env = {
+        CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES = "1";
+        CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY = "1";
+        DISABLE_ERROR_REPORTING = "1";
+        DISABLE_FEEDBACK_COMMAND = "1";
+      };
       attribution = {
         commit = "";
         pr = "";
