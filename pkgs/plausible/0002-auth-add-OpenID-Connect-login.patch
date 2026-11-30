@@ -1,0 +1,560 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yifei Sun <ysun@duck.com>
+Date: Mon, 30 Nov 2026 20:04:08 +0100
+Subject: [PATCH 2/3] auth: add OpenID Connect login
+
+OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET enable a single sign-on button on the login page. The flow is the authorization code flow with PKCE, state and nonce, with the ID token signature checked against the provider's keys. oidc_identities links an issuer and subject to a user. The first login of an unlinked identity links the user with the same verified email or creates one without a password, so existing accounts keep their data.
+---
+ config/runtime.exs                            |  24 +-
+ lib/plausible/auth/oidc.ex                    | 304 ++++++++++++++++++
+ lib/plausible/auth/oidc/identity.ex           |  28 ++
+ .../controllers/oidc_controller.ex            |  91 ++++++
+ lib/plausible_web/router.ex                   |   2 +
+ .../templates/auth/login_form.html.heex       |   9 +
+ .../20261130120000_create_oidc_identities.exs |  18 ++
+ 7 files changed, 475 insertions(+), 1 deletion(-)
+ create mode 100644 lib/plausible/auth/oidc.ex
+ create mode 100644 lib/plausible/auth/oidc/identity.ex
+ create mode 100644 lib/plausible_web/controllers/oidc_controller.ex
+ create mode 100644 priv/repo/migrations/20261130120000_create_oidc_identities.exs
+
+diff --git a/config/runtime.exs b/config/runtime.exs
+index 5e86837..4449bf4 100644
+--- a/config/runtime.exs
++++ b/config/runtime.exs
+@@ -286,6 +286,27 @@ if disable_registration not in [true, false, :invite_only] do
+   raise "DISABLE_REGISTRATION must be one of `true`, `false`, or `invite_only`. See https://github.com/plausible/community-edition/wiki/configuration#disable_registration"
+ end
+ 
++oidc_settings =
++  for name <- ["OIDC_ISSUER", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET"] do
++    case get_var_from_path_or_env(config_dir, name) do
++      "" -> nil
++      value -> value
++    end
++  end
++
++oidc =
++  case oidc_settings do
++    [nil, nil, nil] ->
++      nil
++
++    [issuer, client_id, client_secret]
++    when is_binary(issuer) and is_binary(client_id) and is_binary(client_secret) ->
++      [issuer: issuer, client_id: client_id, client_secret: client_secret]
++
++    _ ->
++      raise "OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET must be set together"
++  end
++
+ hcaptcha_sitekey = get_var_from_path_or_env(config_dir, "HCAPTCHA_SITEKEY")
+ hcaptcha_secret = get_var_from_path_or_env(config_dir, "HCAPTCHA_SECRET")
+ 
+@@ -357,7 +378,8 @@ config :plausible,
+   data_dir: data_dir,
+   session_transfer_dir: session_transfer_dir,
+   sso_saml_adapter: sso_saml_adapter,
+-  sso_verification_nameservers: sso_verification_nameservers
++  sso_verification_nameservers: sso_verification_nameservers,
++  oidc: oidc
+ 
+ config :plausible, :selfhost,
+   enable_email_verification: enable_email_verification,
+diff --git a/lib/plausible/auth/oidc.ex b/lib/plausible/auth/oidc.ex
+new file mode 100644
+index 0000000..4782cef
+--- /dev/null
++++ b/lib/plausible/auth/oidc.ex
+@@ -0,0 +1,304 @@
++defmodule Plausible.Auth.OIDC do
++  @moduledoc """
++  Login through an OpenID Connect provider with the authorization code flow
++  and PKCE.
++
++  `OIDC_ISSUER`, `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET` configure the
++  provider. The ID token comes straight from the token endpoint and its
++  signature is still checked against the provider's published keys. The user
++  is resolved from the issuer and the subject of the userinfo response: a
++  linked identity logs its user in, an unlinked one is linked to the user with
++  the same verified email, and otherwise a user without a password is created.
++  """
++
++  import Ecto.Query
++
++  alias Plausible.Auth
++  alias Plausible.Auth.OIDC.Identity
++  alias Plausible.Repo
++
++  @scope "openid email profile"
++  @signing_algs ~w(RS256 RS384 RS512 PS256 PS384 PS512 ES256 ES384 ES512 EdDSA)
++  @clock_skew_seconds 60
++  @discovery_fields ~w(authorization_endpoint token_endpoint jwks_uri userinfo_endpoint)
++
++  @type config() :: [issuer: String.t(), client_id: String.t(), client_secret: String.t()]
++  @type attempt() :: %{String.t() => String.t()}
++  @type tokens() :: %{id_token: String.t(), access_token: String.t()}
++
++  @spec config() :: config() | nil
++  def config, do: Application.get_env(:plausible, :oidc)
++
++  @spec enabled?() :: boolean()
++  def enabled?, do: config() != nil
++
++  @spec redirect_uri() :: String.t()
++  def redirect_uri, do: PlausibleWeb.Endpoint.url() <> "/auth/oidc/callback"
++
++  @doc "Fresh single use state, nonce and PKCE verifier for one login attempt."
++  @spec new_attempt() :: attempt()
++  def new_attempt do
++    %{"state" => random_token(), "nonce" => random_token(), "verifier" => random_token()}
++  end
++
++  @spec discover(config()) :: {:ok, map()} | {:error, term()}
++  def discover(config) do
++    url = String.trim_trailing(config[:issuer], "/") <> "/.well-known/openid-configuration"
++
++    case request(:get, url, []) do
++      {:ok, %{} = doc} -> check_discovery(config, doc)
++      {:ok, _} -> {:error, :invalid_discovery}
++      error -> error
++    end
++  end
++
++  @doc false
++  @spec check_discovery(config(), map()) :: {:ok, map()} | {:error, term()}
++  def check_discovery(config, doc) do
++    cond do
++      # OpenID Connect Discovery 1.0, section 4.3
++      doc["issuer"] != config[:issuer] -> {:error, {:issuer_mismatch, doc["issuer"]}}
++      not Enum.all?(@discovery_fields, &is_binary(doc[&1])) -> {:error, :incomplete_discovery}
++      true -> {:ok, doc}
++    end
++  end
++
++  @spec authorize_url(config(), map(), attempt()) :: String.t()
++  def authorize_url(config, discovery, attempt) do
++    query =
++      URI.encode_query(%{
++        "response_type" => "code",
++        "client_id" => config[:client_id],
++        "redirect_uri" => redirect_uri(),
++        "scope" => @scope,
++        "state" => attempt["state"],
++        "nonce" => attempt["nonce"],
++        "code_challenge" => code_challenge(attempt["verifier"]),
++        "code_challenge_method" => "S256"
++      })
++
++    discovery["authorization_endpoint"]
++    |> URI.parse()
++    |> URI.append_query(query)
++    |> URI.to_string()
++  end
++
++  @spec exchange_code(config(), map(), String.t(), String.t()) ::
++          {:ok, tokens()} | {:error, term()}
++  def exchange_code(config, discovery, code, verifier) do
++    form = [
++      grant_type: "authorization_code",
++      code: code,
++      redirect_uri: redirect_uri(),
++      code_verifier: verifier
++    ]
++
++    # client_secret_basic, both parts form encoded as RFC 6749 section 2.3.1 asks
++    credentials =
++      URI.encode_www_form(config[:client_id]) <>
++        ":" <> URI.encode_www_form(config[:client_secret])
++
++    case request(:post, discovery["token_endpoint"], form: form, auth: {:basic, credentials}) do
++      {:ok, %{"id_token" => id_token, "access_token" => access_token}}
++      when is_binary(id_token) and is_binary(access_token) ->
++        {:ok, %{id_token: id_token, access_token: access_token}}
++
++      {:ok, _} ->
++        {:error, :incomplete_token_response}
++
++      error ->
++        error
++    end
++  end
++
++  @spec verify_id_token(config(), map(), String.t(), String.t(), integer()) ::
++          {:ok, map()} | {:error, term()}
++  def verify_id_token(config, discovery, id_token, nonce, now \\ System.system_time(:second)) do
++    with {:ok, keys} <- fetch_keys(discovery["jwks_uri"]),
++         {:ok, claims} <- verify_signature(keys, id_token) do
++      validate_claims(config, claims, nonce, now)
++    end
++  end
++
++  @doc false
++  @spec verify_signature([map()], String.t()) :: {:ok, map()} | {:error, term()}
++  def verify_signature(keys, id_token) do
++    with {:ok, header} <- peek_header(id_token) do
++      keys
++      |> Enum.filter(&(is_map(&1) and &1["use"] in [nil, "sig"]))
++      |> Enum.filter(&(header["kid"] == nil or &1["kid"] == header["kid"]))
++      |> Enum.find_value({:error, :invalid_signature}, &verify_with_key(&1, id_token))
++    end
++  end
++
++  @doc false
++  @spec validate_claims(config(), map(), String.t(), integer()) ::
++          {:ok, map()} | {:error, atom()}
++  def validate_claims(config, claims, nonce, now) do
++    audience = List.wrap(claims["aud"])
++
++    # OpenID Connect Core 1.0, section 3.1.3.7
++    cond do
++      claims["iss"] != config[:issuer] ->
++        {:error, :issuer_mismatch}
++
++      config[:client_id] not in audience ->
++        {:error, :audience_mismatch}
++
++      (length(audience) > 1 or Map.has_key?(claims, "azp")) and
++          claims["azp"] != config[:client_id] ->
++        {:error, :authorized_party_mismatch}
++
++      not is_number(claims["exp"]) or claims["exp"] + @clock_skew_seconds < now ->
++        {:error, :expired}
++
++      not (is_binary(claims["nonce"]) and Plug.Crypto.secure_compare(claims["nonce"], nonce)) ->
++        {:error, :nonce_mismatch}
++
++      not (is_binary(claims["sub"]) and claims["sub"] != "") ->
++        {:error, :missing_subject}
++
++      true ->
++        {:ok, claims}
++    end
++  end
++
++  @spec fetch_userinfo(map(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
++  def fetch_userinfo(discovery, access_token, subject) do
++    case request(:get, discovery["userinfo_endpoint"], auth: {:bearer, access_token}) do
++      # OpenID Connect Core 1.0, section 5.3.2
++      {:ok, %{"sub" => ^subject} = info} -> {:ok, info}
++      {:ok, _} -> {:error, :userinfo_subject_mismatch}
++      error -> error
++    end
++  end
++
++  @spec find_or_create_user(String.t(), map()) :: {:ok, Auth.User.t()} | {:error, term()}
++  def find_or_create_user(issuer, %{"sub" => subject} = info) do
++    Repo.transaction(fn ->
++      identity =
++        Repo.one(
++          from i in Identity,
++            where: i.issuer == ^issuer and i.subject == ^subject,
++            preload: :user
++        )
++
++      case identity do
++        %Identity{user: user} ->
++          user
++
++        nil ->
++          case link_new_identity(issuer, info) do
++            {:ok, user} -> user
++            {:error, reason} -> Repo.rollback(reason)
++          end
++      end
++    end)
++  end
++
++  defp link_new_identity(issuer, info) do
++    with {:ok, email} <- verified_email(info),
++         {:ok, user} <- user_for_email(email, info) do
++      case Repo.insert(Identity.new(user, issuer, info["sub"])) do
++        {:ok, _identity} -> {:ok, user}
++        {:error, changeset} -> {:error, {:identity_conflict, changeset.errors}}
++      end
++    end
++  end
++
++  defp verified_email(%{"email" => email} = info) when is_binary(email) and email != "" do
++    if info["email_verified"] in [true, "true"] do
++      {:ok, email}
++    else
++      {:error, :email_not_verified}
++    end
++  end
++
++  defp verified_email(_info), do: {:error, :missing_email}
++
++  defp user_for_email(email, info) do
++    users =
++      Repo.all(
++        from u in Auth.User,
++          where: fragment("lower(?)", u.email) == ^String.downcase(email),
++          limit: 2
++      )
++
++    case users do
++      [user] -> {:ok, user}
++      [] -> create_user(email, info)
++      [_, _] -> {:error, :ambiguous_email}
++    end
++  end
++
++  defp create_user(email, info) do
++    changeset =
++      %Auth.User{}
++      |> Ecto.Changeset.cast(%{email: email, name: display_name(info, email)}, [:email, :name])
++      |> Ecto.Changeset.validate_required([:email, :name])
++      |> Ecto.Changeset.put_change(:email_verified, true)
++      |> Ecto.Changeset.unique_constraint(:email)
++
++    case Repo.insert(changeset) do
++      {:ok, user} -> {:ok, user}
++      {:error, changeset} -> {:error, {:create_user, changeset.errors}}
++    end
++  end
++
++  defp display_name(info, email) do
++    Enum.find([info["name"], info["preferred_username"], email], fn name ->
++      is_binary(name) and String.trim(name) != ""
++    end)
++  end
++
++  defp fetch_keys(jwks_uri) do
++    case request(:get, jwks_uri, []) do
++      {:ok, %{"keys" => keys}} when is_list(keys) -> {:ok, keys}
++      {:ok, _} -> {:error, :invalid_jwks}
++      error -> error
++    end
++  end
++
++  defp peek_header(token) do
++    case token |> JOSE.JWS.peek_protected() |> Jason.decode() do
++      {:ok, %{} = header} -> {:ok, header}
++      _ -> {:error, :malformed_id_token}
++    end
++  rescue
++    _ -> {:error, :malformed_id_token}
++  end
++
++  defp verify_with_key(key, token) do
++    case JOSE.JWT.verify_strict(JOSE.JWK.from_map(key), @signing_algs, token) do
++      {true, %JOSE.JWT{fields: claims}, _jws} -> {:ok, claims}
++      _ -> nil
++    end
++  rescue
++    # a key of another type or curve cannot verify the token
++    _ -> nil
++  end
++
++  defp request(method, url, opts) do
++    case Req.request([method: method, url: url, retry: false, decode_body: false] ++ opts) do
++      {:ok, %Req.Response{status: 200, body: body}} ->
++        case Jason.decode(body) do
++          {:ok, json} -> {:ok, json}
++          {:error, _} -> {:error, {:invalid_json, url}}
++        end
++
++      {:ok, %Req.Response{status: status, body: body}} ->
++        {:error, {:http_status, url, status, binary_part(body, 0, min(byte_size(body), 200))}}
++
++      {:error, exception} ->
++        {:error, {:http_error, url, Exception.message(exception)}}
++    end
++  end
++
++  defp random_token do
++    32 |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
++  end
++
++  defp code_challenge(verifier) do
++    :sha256 |> :crypto.hash(verifier) |> Base.url_encode64(padding: false)
++  end
++end
+diff --git a/lib/plausible/auth/oidc/identity.ex b/lib/plausible/auth/oidc/identity.ex
+new file mode 100644
+index 0000000..5a1138b
+--- /dev/null
++++ b/lib/plausible/auth/oidc/identity.ex
+@@ -0,0 +1,28 @@
++defmodule Plausible.Auth.OIDC.Identity do
++  @moduledoc """
++  Link between an OpenID Connect provider account, named by its issuer and
++  subject, and a Plausible user.
++  """
++
++  use Ecto.Schema
++  import Ecto.Changeset
++
++  @type t() :: %__MODULE__{}
++
++  schema "oidc_identities" do
++    field :issuer, :string
++    field :subject, :string
++
++    belongs_to :user, Plausible.Auth.User
++
++    timestamps()
++  end
++
++  @spec new(Plausible.Auth.User.t(), String.t(), String.t()) :: Ecto.Changeset.t()
++  def new(user, issuer, subject) do
++    %__MODULE__{}
++    |> change(user_id: user.id, issuer: issuer, subject: subject)
++    |> unique_constraint([:issuer, :subject])
++    |> unique_constraint([:user_id, :issuer])
++  end
++end
+diff --git a/lib/plausible_web/controllers/oidc_controller.ex b/lib/plausible_web/controllers/oidc_controller.ex
+new file mode 100644
+index 0000000..6626b1a
+--- /dev/null
++++ b/lib/plausible_web/controllers/oidc_controller.ex
+@@ -0,0 +1,91 @@
++defmodule PlausibleWeb.OIDCController do
++  use PlausibleWeb, :controller
++
++  alias Plausible.Auth.OIDC
++  alias PlausibleWeb.UserAuth
++
++  require Logger
++
++  @attempt_key "oidc_attempt"
++
++  plug :require_oidc
++  plug PlausibleWeb.RequireLoggedOutPlug
++
++  def login(conn, params) do
++    config = OIDC.config()
++
++    case OIDC.discover(config) do
++      {:ok, discovery} ->
++        attempt = Map.put(OIDC.new_attempt(), "return_to", local_path(params["return_to"]))
++
++        conn
++        |> put_session(@attempt_key, attempt)
++        |> redirect(external: OIDC.authorize_url(config, discovery, attempt))
++
++      {:error, reason} ->
++        fail(conn, reason)
++    end
++  end
++
++  def callback(conn, params) do
++    config = OIDC.config()
++    attempt = get_session(conn, @attempt_key)
++    conn = delete_session(conn, @attempt_key)
++
++    with :ok <- check_provider_error(params),
++         {:ok, attempt} <- check_state(attempt, params["state"]),
++         {:ok, code} <- fetch_code(params),
++         {:ok, discovery} <- OIDC.discover(config),
++         {:ok, tokens} <- OIDC.exchange_code(config, discovery, code, attempt["verifier"]),
++         {:ok, claims} <-
++           OIDC.verify_id_token(config, discovery, tokens.id_token, attempt["nonce"]),
++         {:ok, info} <- OIDC.fetch_userinfo(discovery, tokens.access_token, claims["sub"]),
++         {:ok, user} <- OIDC.find_or_create_user(config[:issuer], info) do
++      UserAuth.log_in_user(conn, user, attempt["return_to"])
++    else
++      {:error, reason} -> fail(conn, reason)
++    end
++  end
++
++  defp require_oidc(conn, _opts) do
++    if OIDC.enabled?() do
++      conn
++    else
++      conn |> render_error(404) |> halt()
++    end
++  end
++
++  defp check_provider_error(%{"error" => error} = params) do
++    {:error, {:provider_error, error, params["error_description"]}}
++  end
++
++  defp check_provider_error(_params), do: :ok
++
++  defp check_state(%{"state" => expected} = attempt, state) when is_binary(state) do
++    if Plug.Crypto.secure_compare(expected, state) do
++      {:ok, attempt}
++    else
++      {:error, :state_mismatch}
++    end
++  end
++
++  defp check_state(_attempt, _state), do: {:error, :state_mismatch}
++
++  defp fetch_code(%{"code" => code}) when is_binary(code) and code != "", do: {:ok, code}
++  defp fetch_code(_params), do: {:error, :missing_code}
++
++  # a path on this host only, so the return target cannot point elsewhere
++  defp local_path("/" <> rest = path) do
++    if String.starts_with?(rest, ["/", "\\"]), do: nil, else: path
++  end
++
++  defp local_path(_path), do: nil
++
++  defp fail(conn, reason) do
++    Logger.warning("OIDC login failed: #{inspect(reason)}")
++
++    conn
++    |> put_flash(:login_error, "Single sign-on failed. Please try again.")
++    |> redirect(to: Routes.auth_path(conn, :login_form))
++  end
++end
+diff --git a/lib/plausible_web/router.ex b/lib/plausible_web/router.ex
+index de0814f..71cc395 100644
+--- a/lib/plausible_web/router.ex
++++ b/lib/plausible_web/router.ex
+@@ -431,6 +431,8 @@ defmodule PlausibleWeb.Router do
+     post "/activate", AuthController, :activate
+     get "/login", AuthController, :login_form
+     post "/login", AuthController, :login
++    get "/auth/oidc/login", OIDCController, :login
++    get "/auth/oidc/callback", OIDCController, :callback
+     get "/password/request-reset", AuthController, :password_reset_request_form
+     post "/password/request-reset", AuthController, :password_reset_request
+     get "/2fa/setup/force-initiate", AuthController, :force_initiate_2fa_setup
+diff --git a/lib/plausible_web/templates/auth/login_form.html.heex b/lib/plausible_web/templates/auth/login_form.html.heex
+index a22fff4..fedd6d8 100644
+--- a/lib/plausible_web/templates/auth/login_form.html.heex
++++ b/lib/plausible_web/templates/auth/login_form.html.heex
+@@ -38,6 +38,15 @@
+     <.button class="w-full" type="submit">Log in</.button>
+   </.form>
+ 
++  <.button_link
++    :if={Plausible.Auth.OIDC.enabled?()}
++    class="w-full"
++    theme="secondary"
++    href={"/auth/oidc/login?" <> URI.encode_query(%{"return_to" => @conn.params["return_to"] || ""})}
++  >
++    Log in with single sign-on
++  </.button_link>
++
+   <:footer>
+     <.focus_list>
+       <:item :if={
+diff --git a/priv/repo/migrations/20261130120000_create_oidc_identities.exs b/priv/repo/migrations/20261130120000_create_oidc_identities.exs
+new file mode 100644
+index 0000000..9404e4d
+--- /dev/null
++++ b/priv/repo/migrations/20261130120000_create_oidc_identities.exs
+@@ -0,0 +1,18 @@
++defmodule Plausible.Repo.Migrations.CreateOidcIdentities do
++  use Ecto.Migration
++
++  def change do
++    create table(:oidc_identities) do
++      add :user_id, references(:users, on_delete: :delete_all), null: false
++      add :issuer, :text, null: false
++      add :subject, :text, null: false
++
++      timestamps()
++    end
++
++    # one provider account maps to one user, and a user has at most one
++    # account per provider
++    create unique_index(:oidc_identities, [:issuer, :subject])
++    create unique_index(:oidc_identities, [:user_id, :issuer])
++  end
++end
