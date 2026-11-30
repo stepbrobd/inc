@@ -157,8 +157,9 @@ in
   };
 
   systemd.services.gpsd = {
-    after = [ "gpsd-socket-shim.service" ];
+    after = [ "gpsd-socket-shim.service" "ntpd-rs.service" ];
     wants = [ "gpsd-socket-shim.service" ];
+    partOf = [ "ntpd-rs.service" ];
     serviceConfig.CapabilityBoundingSet = "~CAP_FOWNER";
   };
 
