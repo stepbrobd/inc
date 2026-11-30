@@ -48,6 +48,8 @@ in
     sops.secrets."kanidm/oauth/mcp".mode = "440";
     sops.secrets."kanidm/oauth/stump".group = "kanidm";
     sops.secrets."kanidm/oauth/stump".mode = "440";
+    sops.secrets."kanidm/oauth/plausible".group = "kanidm";
+    sops.secrets."kanidm/oauth/plausible".mode = "440";
 
     # kanidm dumps its own database and restic just takes the dumps
     services.kanidm.server.settings.online_backup = lib.mkIf (hasTag "backup") {
@@ -91,6 +93,8 @@ in
 
           "stump.users" = { };
 
+          "plausible.users" = { };
+
           "paperless.users" = { };
 
           "jitsi.users" = { };
@@ -122,6 +126,8 @@ in
               "sso.users"
 
               "stump.users"
+
+              "plausible.users"
 
               "paperless.users"
 
@@ -183,6 +189,19 @@ in
             basicSecretFile = config.sops.secrets."kanidm/oauth/stump".path;
             preferShortUsername = true;
             scopeMaps."stump.users" = [
+              "openid"
+              "email"
+              "profile"
+            ];
+          };
+
+          plausible = {
+            displayName = "Plausible";
+            originUrl = "https://${lib.blueprint.services.plausible.domain}/auth/oidc/callback";
+            originLanding = "https://${lib.blueprint.services.plausible.domain}/";
+            basicSecretFile = config.sops.secrets."kanidm/oauth/plausible".path;
+            preferShortUsername = true;
+            scopeMaps."plausible.users" = [
               "openid"
               "email"
               "profile"

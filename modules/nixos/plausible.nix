@@ -19,15 +19,22 @@ in
       sops.secrets."plausible/smtp" = { };
       sops.secrets."plausible/keybase" = { };
       sops.secrets."plausible/environment" = { };
+      sops.secrets."plausible/oidc" = { };
       systemd.services.plausible.serviceConfig = {
         EnvironmentFile = [ config.sops.secrets."plausible/environment".path ];
+        LoadCredential = [ "OIDC_CLIENT_SECRET:${config.sops.secrets."plausible/oidc".path}" ];
         CapabilityBoundingSet = "";
         PrivateDevices = true;
       };
 
-      # sso feature is guarded
-      # https://github.com/plausible/analytics/blob/master/config/.env.load
-      systemd.services.plausible.environment.SSO_ENABLED = "true";
+      # login through kanidm only (oidc from pkgs/plausible)
+      systemd.services.plausible.environment = {
+        # plausible read setting from file of its name in CONFIG_DIR before environment
+        CONFIG_DIR = "%d";
+        OIDC_ISSUER = "https://${lib.blueprint.services.kanidm.domain}/oauth2/openid/plausible";
+        OIDC_CLIENT_ID = "plausible";
+        DISABLE_PASSWORD_LOGIN = "true";
+      };
 
       services.restic.backups.s3 = with config.services.plausible.database; lib.mkIf (hasTag "backup") {
         postgresql = [ postgres.dbname ];
@@ -87,7 +94,7 @@ in
 
         server = {
           baseUrl = "https://${domain}";
-          disableRegistration = "invite_only";
+          disableRegistration = true;
           listenAddress = "::1";
           port = 20069;
           secretKeybaseFile = config.sops.secrets."plausible/keybase".path;
