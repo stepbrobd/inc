@@ -6,6 +6,7 @@
   imports = [ inputs.stylix.homeModules.stylix ];
 
   stylix.enable = true;
+  stylix.enableReleaseChecks = false;
   stylix.overlays.enable = lib.mkForce false;
 
   stylix.base16Scheme = "${pkgs.base16-schemes}/share/themes/nord.yaml";
