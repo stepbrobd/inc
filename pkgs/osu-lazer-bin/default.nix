@@ -11,11 +11,11 @@
 }:
 
 (pkgsPrev.osu-lazer-bin.override { inherit nativeWayland; }).overrideAttrs (final: prev: {
-  version = "2026.1114.0";
+  version = "2026.1201.0";
 
   src = fetchurl {
     url = "https://github.com/ppy/osu/releases/download/${final.version}-tachyon/osu.AppImage";
-    hash = "sha256-3HtE1ZkXhg2xmObsm4lDGjkajVn5UMEsJYc/uq3mXt8=";
+    hash = "sha256-lGUuP10hWWrq6X5VC22uA+io5eFq3EqqaU/NndJBu50=";
   };
 
   meta = prev.meta // { platforms = [ "x86_64-linux" ]; };
