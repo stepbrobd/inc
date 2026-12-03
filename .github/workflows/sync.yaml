@@ -85,7 +85,7 @@ jobs:
             fi
 
             # https://github.com/stepbrobd/atelier
-            # https://github.com/stepbrobd/inc/blob/master/modules/nixos/niks3.nix
+            # https://github.com/stepbrobd/inc/blob/master/modules/nixos/niks3/default.nix
             gh variable set NIKS3_SERVER -b "https://api.cache.ysun.co" --repo "$repo"
 
             gh api \
