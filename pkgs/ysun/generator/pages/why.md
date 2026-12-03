@@ -333,7 +333,7 @@ concurrently pushes to every configured remote, `miroir init -a` clones
 everything onto a fresh machine with all remotes already wired up.
 
 The same config also drives a server side code search engine.
-[The NixOS module](https://github.com/stepbrobd/inc/blob/master/modules/nixos/neogrok.nix)
+[The NixOS module](https://github.com/stepbrobd/inc/blob/master/modules/nixos/neogrok/default.nix)
 imports `repos/config.toml`, overlays server-specific settings (listen address,
 SSH key from sops), and runs `miroir index` as a systemd service. Miroir
 periodically fetches and indexes every declared repo into
