@@ -5,7 +5,8 @@
 {
   home.packages = [ pkgs.niks3 ];
 
-  sops.secrets."niks3/niks3-api-token" = { };
+  # shared with the niks3 server, encrypted to its hosts and every user device
+  sops.secrets."niks3/niks3-api-token".sopsFile = ../../../nixos/niks3/secrets.yaml;
 
   home.sessionVariables = {
     # api.cache.ysun.co (upload api)
