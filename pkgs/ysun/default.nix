@@ -1,6 +1,7 @@
 { lib
 , rustPlatform
 , tailwindcss_4
+, aws-lc
 , pkg-config
 , zstd
 }:
@@ -23,7 +24,7 @@ rustPlatform.buildRustPackage {
 
   cargoLock.lockFile = ./Cargo.lock;
 
-  buildInputs = [ zstd ];
+  buildInputs = [ aws-lc zstd ];
   nativeBuildInputs = [ pkg-config tailwindcss_4 ];
   env.BUN_JSC_useJIT = "0";
 
