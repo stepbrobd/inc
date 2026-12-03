@@ -175,6 +175,9 @@ creation_rules:
   # modules/nixos/vaultwarden (ysun + vaultwarden: isere)
   - path_regex: modules/nixos/vaultwarden/secrets\.yaml$
     key_groups: [{ age: [*framework, *macbook, *xps, *isere] }]
+  # modules/common/nixbuild (ysun, no host carries the nixbuild tag)
+  - path_regex: modules/common/nixbuild/secrets\.yaml$
+    key_groups: [{ age: *ysun }]
 
   # home-manager (ysun)
   - path_regex: modules/home/ysun/

@@ -27,7 +27,7 @@ in
     })
 
     (mkIf cfg.enable {
-      sops.secrets."nixbuild/prv" = { };
+      sops.secrets."nixbuild/prv".sopsFile = ./secrets.yaml;
 
       programs.ssh.extraConfig = ''
         Host eu.nixbuild.net
