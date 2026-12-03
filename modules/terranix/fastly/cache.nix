@@ -52,6 +52,7 @@ in
       port = 443;
       use_ssl = true;
       ssl_check_cert = true;
+      min_tls_version = "1.3";
       auto_loadbalance = false;
       weight = 100;
       between_bytes_timeout = 10000;
