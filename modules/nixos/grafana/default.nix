@@ -37,6 +37,8 @@ in
       sops.secrets."grafana/oauth".mode = "440";
       sops.secrets."grafana/smtp".group = "grafana";
       sops.secrets."grafana/smtp".mode = "440";
+      sops.secrets."grafana/oauth".sopsFile = ./secrets.yaml;
+      sops.secrets."grafana/smtp".sopsFile = ./secrets.yaml;
 
       # portable across hosts because secret_key is pinned below
       services.restic.backups.s3 = lib.mkIf (hasTag "backup") {

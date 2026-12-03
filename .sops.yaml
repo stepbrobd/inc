@@ -148,6 +148,9 @@ creation_rules:
   # modules/nixos/backup (ysun + backup: baldy isere kebnekaise rysy watchung)
   - path_regex: modules/nixos/backup/secrets\.yaml$
     key_groups: [{ age: *backup }]
+  # modules/nixos/grafana (ysun + grafana: rysy)
+  - path_regex: modules/nixos/grafana/secrets\.yaml$
+    key_groups: [{ age: [*framework, *macbook, *xps, *rysy] }]
 
   # home-manager (ysun)
   - path_regex: modules/home/ysun/
