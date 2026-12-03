@@ -178,6 +178,9 @@ creation_rules:
   # modules/common/nixbuild (ysun, no host carries the nixbuild tag)
   - path_regex: modules/common/nixbuild/secrets\.yaml$
     key_groups: [{ age: *ysun }]
+  # modules/common/nix-community (ysun, no host carries the nix-community tag)
+  - path_regex: modules/common/nix-community/secrets\.yaml$
+    key_groups: [{ age: *ysun }]
 
   # home-manager (ysun)
   - path_regex: modules/home/ysun/

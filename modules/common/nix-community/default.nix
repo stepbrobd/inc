@@ -18,7 +18,7 @@ in
     })
 
     (mkIf cfg.enable {
-      sops.secrets."nix-community/prv" = { };
+      sops.secrets."nix-community/prv".sopsFile = ./secrets.yaml;
 
       programs.ssh.extraConfig = ''
         Host aarch64-build-box.nix-community.org
