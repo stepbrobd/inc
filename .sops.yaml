@@ -166,6 +166,9 @@ creation_rules:
   # modules/nixos/paperless (ysun + paperless: isere)
   - path_regex: modules/nixos/paperless/secrets\.yaml$
     key_groups: [{ age: [*framework, *macbook, *xps, *isere] }]
+  # modules/nixos/plausible (ysun + plausible: watchung)
+  - path_regex: modules/nixos/plausible/secrets\.yaml$
+    key_groups: [{ age: [*framework, *macbook, *xps, *watchung] }]
 
   # home-manager (ysun)
   - path_regex: modules/home/ysun/

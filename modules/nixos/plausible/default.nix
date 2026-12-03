@@ -16,10 +16,10 @@ in
     (mkIf config.services.plausible.enable {
       services.caddy.enable = true;
 
-      sops.secrets."plausible/smtp" = { };
-      sops.secrets."plausible/keybase" = { };
-      sops.secrets."plausible/environment" = { };
-      sops.secrets."plausible/oidc" = { };
+      sops.secrets."plausible/smtp".sopsFile = ./secrets.yaml;
+      sops.secrets."plausible/keybase".sopsFile = ./secrets.yaml;
+      sops.secrets."plausible/environment".sopsFile = ./secrets.yaml;
+      sops.secrets."plausible/oidc".sopsFile = ./secrets.yaml;
       systemd.services.plausible.serviceConfig = {
         EnvironmentFile = [ config.sops.secrets."plausible/environment".path ];
         LoadCredential = [ "OIDC_CLIENT_SECRET:${config.sops.secrets."plausible/oidc".path}" ];
