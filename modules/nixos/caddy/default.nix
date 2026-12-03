@@ -48,6 +48,8 @@ in
 
       grace_period 10s
 
+      key_type p384
+
       servers {
         strict_sni_host on
         timeouts {
@@ -97,6 +99,8 @@ in
         import sigsci
 
         tls {
+          protocols tls1.3
+
           issuer acme {
             profile shortlived
 
