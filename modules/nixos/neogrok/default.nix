@@ -50,6 +50,7 @@ in
         owner = "miroir";
         group = "miroir";
         mode = "0400";
+        sopsFile = ./secrets.yaml;
       };
 
       services.caddy = {

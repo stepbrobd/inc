@@ -157,6 +157,9 @@ creation_rules:
   # modules/nixos/kanidm (ysun + kanidm: kebnekaise)
   - path_regex: modules/nixos/kanidm/secrets\.yaml$
     key_groups: [{ age: [*framework, *macbook, *xps, *kebnekaise] }]
+  # modules/nixos/neogrok (ysun + neogrok: montmartre)
+  - path_regex: modules/nixos/neogrok/secrets\.yaml$
+    key_groups: [{ age: [*framework, *macbook, *xps, *montmartre] }]
 
   # home-manager (ysun)
   - path_regex: modules/home/ysun/
