@@ -58,6 +58,10 @@ keys:
     - *toompea
     - *watchung
 
+stores:
+  yaml:
+    indent: 2
+
 creation_rules:
   # hosts/baldy (ysun + baldy)
   - path_regex: hosts/baldy/secrets\.yaml$
