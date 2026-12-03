@@ -47,6 +47,7 @@ in
         ssl_cert_hostname = "api.fastly.com";
         ssl_sni_hostname = "api.fastly.com";
         override_host = "api.fastly.com";
+        min_tls_version = "1.3";
         prefer_ipv6 = true;
         healthcheck = "fastly";
         connect_timeout = 1000;
@@ -61,6 +62,7 @@ in
         ssl_cert_hostname = plausible;
         ssl_sni_hostname = plausible;
         override_host = plausible;
+        min_tls_version = "1.3";
         prefer_ipv6 = true;
         healthcheck = "plausible";
         connect_timeout = 1000;
