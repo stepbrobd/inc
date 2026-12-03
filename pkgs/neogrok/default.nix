@@ -7,7 +7,7 @@
 
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "neogrok";
-  version = "1.2.6";
+  version = "1.3.0";
 
   passthru.autobump = true;
 
@@ -15,7 +15,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     owner = "isker";
     repo = "neogrok";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-iqwLOErUMV5aHz2Hgbd23cHXlQd4Uddh55ZE3x1UHlE=";
+    hash = "sha256-zxTqi6R0Q9/pBHqN+z5xNjkyQ71dvUoxlFPUPnXosqQ=";
   };
 
   missingHashes = ./missing-hashes.json;
