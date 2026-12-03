@@ -15,8 +15,8 @@ in
     })
 
     (lib.mkIf cfg.enable {
-      sops.secrets."paperless/admin" = { };
-      sops.secrets."paperless/oidc" = { };
+      sops.secrets."paperless/admin".sopsFile = ./secrets.yaml;
+      sops.secrets."paperless/oidc".sopsFile = ./secrets.yaml;
 
       # allauth expects client secret inside json blob
       sops.templates."paperless.env".content = ''

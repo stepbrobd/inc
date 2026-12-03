@@ -163,6 +163,9 @@ creation_rules:
   # modules/nixos/niks3 (ysun + niks3: baldy), the api token is also read by home-manager
   - path_regex: modules/nixos/niks3/secrets\.yaml$
     key_groups: [{ age: [*framework, *macbook, *xps, *baldy] }]
+  # modules/nixos/paperless (ysun + paperless: isere)
+  - path_regex: modules/nixos/paperless/secrets\.yaml$
+    key_groups: [{ age: [*framework, *macbook, *xps, *isere] }]
 
   # home-manager (ysun)
   - path_regex: modules/home/ysun/
