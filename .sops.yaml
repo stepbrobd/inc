@@ -169,6 +169,9 @@ creation_rules:
   # modules/nixos/plausible (ysun + plausible: watchung)
   - path_regex: modules/nixos/plausible/secrets\.yaml$
     key_groups: [{ age: [*framework, *macbook, *xps, *watchung] }]
+  # modules/nixos/stump (ysun + stump: kebnekaise)
+  - path_regex: modules/nixos/stump/secrets\.yaml$
+    key_groups: [{ age: [*framework, *macbook, *xps, *kebnekaise] }]
 
   # home-manager (ysun)
   - path_regex: modules/home/ysun/

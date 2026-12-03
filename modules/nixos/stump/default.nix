@@ -15,7 +15,7 @@ in
     })
 
     (lib.mkIf cfg.enable {
-      sops.secrets."stump/oidc".owner = cfg.user;
+      sops.secrets."stump/oidc" = { owner = cfg.user; sopsFile = ./secrets.yaml; };
 
       services.stump = {
         ip = "::1";
