@@ -9,6 +9,7 @@
         git
         nix-direnv
         nixpkgs-fmt
+        openssh
         sops
 
         fastly
