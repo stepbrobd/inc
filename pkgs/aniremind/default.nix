@@ -1,7 +1,9 @@
 { lib
 , stdenv
 , rustPlatform
+, aws-lc
 , installShellFiles
+, pkg-config
 }:
 
 rustPlatform.buildRustPackage {
@@ -19,7 +21,8 @@ rustPlatform.buildRustPackage {
 
   cargoLock.lockFile = ./Cargo.lock;
 
-  nativeBuildInputs = [ installShellFiles ];
+  buildInputs = [ aws-lc ];
+  nativeBuildInputs = [ installShellFiles pkg-config ];
 
   postInstall = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
     installShellCompletion --cmd aniremind \
