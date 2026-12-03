@@ -103,7 +103,6 @@
     llm.inputs.systems.follows = "systems";
     llm.inputs.flake-parts.follows = "parts";
     llm.inputs.bun2nix.follows = "bun2nix";
-    llm.inputs.treefmt-nix.follows = "treefmt";
     # m
     mango.url = "github:mangowm/mango";
     mango.inputs.nixpkgs.follows = "nixpkgs";
