@@ -73,6 +73,16 @@ in
     })
     zones);
 
+  # only allow post-quantum hybrid key exchange for origin pulls
+  resource.cloudflare_origin_tls_compliance_modes = deepMergeAttrsList (map
+    (zone: {
+      "${lib.zoneSlug zone}_origin_tls_compliance_modes" = {
+        zone_id = ''''${data.sops_file.secrets.data["cloudflare.zone_id.${zone}"]}'';
+        value = [ "pqh" ];
+      };
+    })
+    zones);
+
   # turn total tls off
   resource.cloudflare_total_tls = deepMergeAttrsList (map
     (zone: {
