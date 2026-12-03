@@ -1,20 +1,28 @@
 { lib, ... }:
 
 {
-  system.activationScripts.extraActivation.text = ''
+  config.system.activationScripts.extraActivation.text = ''
     if [[ "$(systemsetup -getremotelogin | sed 's/Remote Login: //')" == "Off" ]]; then
       launchctl load -w /System/Library/LaunchDaemons/ssh.plist
     fi
   '';
 
-  services.openssh = {
-    hostKeys = [{
-      type = "ed25519";
-      path = "/etc/ssh/ssh_host_ed25519_key";
-    }];
+  # TODO: FIXME: drop this once nix-darwin adds this key type
+  options.services.openssh.hostKeys = lib.mkOption {
+    type = lib.types.listOf (lib.types.submodule {
+      options.type = lib.mkOption { type = lib.types.enum [ "mldsa44-ed25519" ]; };
+    });
+  };
+
+  config.services.openssh = {
+    hostKeys = [
+      { type = "ed25519"; path = "/etc/ssh/ssh_host_ed25519_key"; }
+      { type = "mldsa44-ed25519"; path = "/etc/ssh/ssh_host_mldsa44_ed25519_key"; }
+    ];
 
     extraConfig = ''
       HostCertificate                 /etc/ssh/ssh_host_ed25519_key-cert.pub
+      HostCertificate                 /etc/ssh/ssh_host_mldsa44_ed25519_key-cert.pub
       TrustedUserCAKeys               /etc/ssh/ca.pub
 
       ChallengeResponseAuthentication no
@@ -32,9 +40,9 @@
     '';
   };
 
-  environment.etc."ssh/ca.pub".text = lib.blueprint.ssh.ca;
+  config.environment.etc."ssh/ca.pub".text = lib.blueprint.ssh.ca;
 
-  environment.etc."ssh/sshd_config".text = ''
+  config.environment.etc."ssh/sshd_config".text = ''
     Include            /etc/ssh/sshd_config.d/*
     AuthorizedKeysFile .ssh/authorized_keys
   '' + (
