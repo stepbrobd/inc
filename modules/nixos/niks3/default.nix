@@ -18,10 +18,10 @@ in
 
     (mkIf cfg.enable {
       sops.secrets = {
-        "niks3/s3-access-key".owner = cfg.user;
-        "niks3/s3-secret-key".owner = cfg.user;
-        "niks3/nix-signing-key".owner = cfg.user;
-        "niks3/niks3-api-token".owner = cfg.user;
+        "niks3/s3-access-key" = { owner = cfg.user; sopsFile = ./secrets.yaml; };
+        "niks3/s3-secret-key" = { owner = cfg.user; sopsFile = ./secrets.yaml; };
+        "niks3/nix-signing-key" = { owner = cfg.user; sopsFile = ./secrets.yaml; };
+        "niks3/niks3-api-token" = { owner = cfg.user; sopsFile = ./secrets.yaml; };
       };
 
       services.niks3 = {

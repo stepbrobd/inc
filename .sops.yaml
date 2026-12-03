@@ -160,6 +160,9 @@ creation_rules:
   # modules/nixos/neogrok (ysun + neogrok: montmartre)
   - path_regex: modules/nixos/neogrok/secrets\.yaml$
     key_groups: [{ age: [*framework, *macbook, *xps, *montmartre] }]
+  # modules/nixos/niks3 (ysun + niks3: baldy), the api token is also read by home-manager
+  - path_regex: modules/nixos/niks3/secrets\.yaml$
+    key_groups: [{ age: [*framework, *macbook, *xps, *baldy] }]
 
   # home-manager (ysun)
   - path_regex: modules/home/ysun/
