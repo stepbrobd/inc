@@ -34,22 +34,17 @@ in
       '';
     };
 
-    sops.secrets."kanidm/passwd".group = "kanidm";
-    sops.secrets."kanidm/passwd".mode = "440";
-    sops.secrets."kanidm/oauth/grafana".group = "kanidm";
-    sops.secrets."kanidm/oauth/grafana".mode = "440";
-    sops.secrets."kanidm/oauth/jitsi".group = "kanidm";
-    sops.secrets."kanidm/oauth/jitsi".mode = "440";
-    sops.secrets."kanidm/oauth/paperless".group = "kanidm";
-    sops.secrets."kanidm/oauth/paperless".mode = "440";
-    sops.secrets."kanidm/oauth/vaultwarden".group = "kanidm";
-    sops.secrets."kanidm/oauth/vaultwarden".mode = "440";
-    sops.secrets."kanidm/oauth/mcp".group = "kanidm";
-    sops.secrets."kanidm/oauth/mcp".mode = "440";
-    sops.secrets."kanidm/oauth/stump".group = "kanidm";
-    sops.secrets."kanidm/oauth/stump".mode = "440";
-    sops.secrets."kanidm/oauth/plausible".group = "kanidm";
-    sops.secrets."kanidm/oauth/plausible".mode = "440";
+    sops.secrets = lib.genAttrs [
+      "kanidm/passwd"
+      "kanidm/oauth/grafana"
+      "kanidm/oauth/jitsi"
+      "kanidm/oauth/paperless"
+      "kanidm/oauth/vaultwarden"
+      "kanidm/oauth/mcp"
+      "kanidm/oauth/stump"
+      "kanidm/oauth/plausible"
+    ]
+      (_: { group = "kanidm"; mode = "440"; sopsFile = ./secrets.yaml; });
 
     # kanidm dumps its own database and restic just takes the dumps
     services.kanidm.server.settings.online_backup = lib.mkIf (hasTag "backup") {

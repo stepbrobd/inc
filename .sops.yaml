@@ -154,6 +154,9 @@ creation_rules:
   # modules/nixos/jitsi (ysun + jitsi: feldberg)
   - path_regex: modules/nixos/jitsi/secrets\.yaml$
     key_groups: [{ age: [*framework, *macbook, *xps, *feldberg] }]
+  # modules/nixos/kanidm (ysun + kanidm: kebnekaise)
+  - path_regex: modules/nixos/kanidm/secrets\.yaml$
+    key_groups: [{ age: [*framework, *macbook, *xps, *kebnekaise] }]
 
   # home-manager (ysun)
   - path_regex: modules/home/ysun/
