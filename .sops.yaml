@@ -172,6 +172,9 @@ creation_rules:
   # modules/nixos/stump (ysun + stump: kebnekaise)
   - path_regex: modules/nixos/stump/secrets\.yaml$
     key_groups: [{ age: [*framework, *macbook, *xps, *kebnekaise] }]
+  # modules/nixos/vaultwarden (ysun + vaultwarden: isere)
+  - path_regex: modules/nixos/vaultwarden/secrets\.yaml$
+    key_groups: [{ age: [*framework, *macbook, *xps, *isere] }]
 
   # home-manager (ysun)
   - path_regex: modules/home/ysun/

@@ -13,7 +13,7 @@ in
       services.vaultwarden.enable = lib.mkDefault true;
     })
     (lib.mkIf cfg.enable {
-      sops.secrets.vaultwarden = { };
+      sops.secrets.vaultwarden.sopsFile = ./secrets.yaml;
       services.vaultwarden = {
         environmentFile = config.sops.secrets.vaultwarden.path;
 
