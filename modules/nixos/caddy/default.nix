@@ -166,6 +166,13 @@ in
       (tailscale) {
         @tailnet remote_ip 100.64.0.0/10 fd7a:115c:a1e0::/48
       }
+
+      :443 {
+        tls {
+          protocols tls1.3
+        }
+        abort
+      }
     '';
 
     services.caddy.virtualHosts."http://${metricsTarget}" = {
