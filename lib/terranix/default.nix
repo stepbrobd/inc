@@ -162,7 +162,7 @@ rec {
     # tls / transport
     ssl = "strict";
     always_use_https = "on";
-    min_tls_version = "1.2";
+    min_tls_version = "1.3";
     "0rtt" = "on"; # implies tls 1.3 + 0-rtt
     automatic_https_rewrites = "on";
     opportunistic_encryption = "on";
