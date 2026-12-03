@@ -153,11 +153,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795932289,
-        "narHash": "sha256-1NUA1mtLzie6N6VX25qDjOcnzwwGGEHrBi1Viq0QCbM=",
+        "lastModified": 1796327341,
+        "narHash": "sha256-tWvSrQ70MEkk3du0YbEqf0roRi/ul51iPmZrsVdX65Y=",
         "owner": "stepbrobd",
         "repo": "colmena",
-        "rev": "ef0dc1b645a0103747ff6fa713954eca95783a21",
+        "rev": "355af887ace4b290ead1ca1c5676dbb38a4adb40",
         "type": "github"
       },
       "original": {
