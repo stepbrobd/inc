@@ -100,6 +100,7 @@ in
 
         tls {
           protocols tls1.3
+          curves x25519mlkem768 secp384r1
 
           issuer acme {
             profile shortlived
@@ -170,6 +171,7 @@ in
       :443 {
         tls {
           protocols tls1.3
+          curves x25519mlkem768 secp384r1
         }
         abort
       }
