@@ -31,8 +31,8 @@ in
         '';
       };
 
-      sops.secrets."jitsi/jwt".owner = "prosody";
-      sops.secrets."jitsi/oidc" = { };
+      sops.secrets."jitsi/jwt" = { owner = "prosody"; sopsFile = ./secrets.yaml; };
+      sops.secrets."jitsi/oidc".sopsFile = ./secrets.yaml;
 
       # FileLine() below reads sops path that doesnt exist in build sandbox
       services.prosody.checkConfig = false;

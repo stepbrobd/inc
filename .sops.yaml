@@ -151,6 +151,9 @@ creation_rules:
   # modules/nixos/grafana (ysun + grafana: rysy)
   - path_regex: modules/nixos/grafana/secrets\.yaml$
     key_groups: [{ age: [*framework, *macbook, *xps, *rysy] }]
+  # modules/nixos/jitsi (ysun + jitsi: feldberg)
+  - path_regex: modules/nixos/jitsi/secrets\.yaml$
+    key_groups: [{ age: [*framework, *macbook, *xps, *feldberg] }]
 
   # home-manager (ysun)
   - path_regex: modules/home/ysun/
