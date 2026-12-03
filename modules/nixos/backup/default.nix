@@ -101,7 +101,7 @@ in
 
   config = lib.mkMerge [
     (lib.mkIf (hasTag "backup") {
-      sops.secrets.restic = { };
+      sops.secrets.restic.sopsFile = ./secrets.yaml;
 
       services.restic.backups.s3 = {
         repository = "s3:https://${region}.object.fastlystorage.app/${bucket}/${config.networking.fqdn}";

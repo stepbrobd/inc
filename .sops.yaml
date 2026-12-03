@@ -58,6 +58,18 @@ keys:
     - *toompea
     - *watchung
 
+  # hosts carrying the backup tag
+  backup: &backup
+    - *framework # ysun
+    - *macbook # ysun
+    - *xps # ysun
+
+    - *baldy
+    - *isere
+    - *kebnekaise
+    - *rysy
+    - *watchung
+
 stores:
   yaml:
     indent: 2
@@ -130,6 +142,12 @@ creation_rules:
   # terranix (ysun + ci)
   - path_regex: lib/terranix/secrets\.yaml$
     key_groups: [{ age: [*framework, *macbook, *xps, *ci] }]
+
+  # services (ysun + hosts carrying the service's blueprint tag)
+  # moving a service: change its hosts here, then `sops updatekeys` and `sops rotate -i` its file
+  # modules/nixos/backup (ysun + backup: baldy isere kebnekaise rysy watchung)
+  - path_regex: modules/nixos/backup/secrets\.yaml$
+    key_groups: [{ age: *backup }]
 
   # home-manager (ysun)
   - path_regex: modules/home/ysun/
