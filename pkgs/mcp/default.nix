@@ -1,5 +1,7 @@
 { lib
 , rustPlatform
+, aws-lc
+, pkg-config
 }:
 
 rustPlatform.buildRustPackage {
@@ -16,6 +18,9 @@ rustPlatform.buildRustPackage {
   };
 
   cargoLock.lockFile = ./Cargo.lock;
+
+  buildInputs = [ aws-lc ];
+  nativeBuildInputs = [ pkg-config ];
 
   useNextest = true;
 
