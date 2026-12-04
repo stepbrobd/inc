@@ -3,7 +3,7 @@ title: Yifei Sun
 heading: '<span class="flex flex-wrap items-baseline justify-between gap-x-4"><span><ruby lang="ja-JP">孫<rt>そん</rt></ruby> <ruby lang="ja-JP">奕<rt>いー</rt>飛<rt>ふぇい</rt></ruby></span><span>Yifei Sun</span></span>'
 description: Yifei Sun - 孫 奕飛 (そん いーふぇい)
 created: 2019-08-11
-updated: 2026-11-11
+updated: 2026-12-04
 ---
 
 <!---
@@ -11,8 +11,8 @@ updated: 2026-11-11
 ![You just have to go out and touch grass once in a while (Uji Shrine)](/assets/static/img/home-2.avif)
 -->
 
-I am a PhD student at ENS de Lyon [Avalon Team](https://avalon.ens-lyon.fr) and
-Inria [DataMove Team](https://team.inria.fr/datamove) co-supervised under
+I am a PhD candidate at ENS de Lyon [Avalon Team](https://avalon.ens-lyon.fr)
+and Inria [DataMove Team](https://team.inria.fr/datamove) co-supervised under
 [Olivier Richard](https://datamove.imag.fr/olivier.richard) and
 [Christian Perez](https://avalon.ens-lyon.fr/~cperez/web/doku.php/start). I got
 my master's from Northeastern University advised by
@@ -24,16 +24,39 @@ undergrad at University of Utah advised under
 [Shad Roundy](https://iss.mech.utah.edu/shad-roundy) and
 [Tucker Hermans](https://robot-learning.cs.utah.edu/thermans).
 
-I'm generally interested in systems and theory ([CV](/cv)), topics include:
+I'm generally interested in systems and theory ([CV](/cv)), topics include
+reproducible HPC infrastructure, programmable networks (HW/SW codesign,
+eBPF/XDP/TC, etc.), SDNs (segment routing, overlay network, etc.), formal
+verification of distributed systems, type theory and mechanized proofs.
 
-- Reproducible HPC testbed infrastructure, experiment description, configuration
-  and reconfiguration formalization
-- Programmable networks via eBPF/XDP/TC, and hardware/software codesign for
-  packet processing
-- Software defined networks, segment routing, and overlay networks
-- Formal verification of consistency and safety properties in distributed
-  systems
-- Type theory and mechanized proofs
+---
+
+Things I've worked on:
+
+- I'm a [nixpkgs](https://github.com/nixos/nixpkgs) committer (also a few
+  patches in [Nix](https://github.com/nixos/nix) itself and
+  [nix-eval-jobs](https://github.com/nixos/nix-eval-jobs))
+- Maintaining parallel NixOS deployment tool
+  [Colmena](https://github.com/nix-community/colmena)
+- Raising for high performance policy routed IPsec SD-WAN
+  [RANet3](https://ranet3.com)
+- A few patches in the
+  [BIRD](https://trubka.network.cz/archives/search?mlist=bird-users%40network.cz&q=Yifei+Sun)
+  internet routing daemon and the
+  [Linux kernel](https://lore.kernel.org/all/?q=Yifei+Sun&x=t)
+- [Open source](https://github.com/stepbrobd/howfastly) Fastly
+  [speedtest tool](https://speed.edgecompute.app)
+- FOSDEM '26 talk on
+  [Nix for eBPF development and deployment](https://fosdem.org/2026/schedule/event/FE7BWX-ebpf_with_nix_laptop_to_testbed/)
+- NixCon '26 talk on
+  [automated scopes and modules without `specialArgs`](https://talks.nixcon.org/nixcon-2026/talk/CRK3WW/)
+- NixCon '25 talk on
+  [internet scale routing with NixOS](https://talks.nixcon.org/nixcon-2025/talk/7YWTUC/)
+- [SemantiX](https://doi.org/10.1145/3832138) checks consistency semantics of
+  distributed system compositions with SMT solvers (ISSTA '26 distinguished
+  paper)
+
+![Guess my OS ;)](/assets/static/img/home-3.avif)
 
 My contact info is hidden within the
 [source code of this site](https://github.com/search?q=repo%3Astepbrobd%2Finc+path%3Apkgs%2Fysun%2Fgenerator%2Fpages+%22hidden%3A+true%22+%22redirect%3A+https%3A%2F%2F%22+%22layout%3A+redirect%22&type=code).
@@ -41,8 +64,6 @@ Search for the platform you want to reach me on in all lowercase (e.g.
 [`github`](/github), [`linkedin`](/linkedin), etc.). Or you can reach me
 directly over [Matrix](/matrix) or email
 (`echo -n 'eXN1bkBkdWNrLmNvbQo=' | base64 --decode`).
-
-![Guess my OS ;)](/assets/static/img/home-3.avif)
 
 I daily drive a Framework Laptop 13 with [NixOS](https://nixos.org) and a
 14-inch MacBook Pro with
@@ -52,44 +73,12 @@ operate [AS10779](https://bgp.tools/as/10779) and
 [looking glass](https://bgp.tools/lg/10779)). I maintain
 [about 300 packages](https://repology.org/maintainers/?search=ysun%40hey.com)
 and
-[quite actively](https://github.com/NixOS/nixpkgs/issues?q=involves%3Astepbrobd)
+[quite actively](https://github.com/nixos/nixpkgs/issues?q=involves%3Astepbrobd)
 contribute to the Nix ecosystem. During my free time, I enjoy writing weird code
 nobody uses (daily), swimming (sometimes, but I used to swim competitively), and
 playing [osu!](/osu) (mostly std on a Wacom Intuos Pro originally bought for a
 digital art class). Streaming services? Apple Music all the way
 ([playlist](/music))!
-
-Random recommendations:
-
-- Get your connection statistics to Fastly with my
-  [open source](https://github.com/stepbrobd/howfastly)
-  [speedtest tool](https://speed.edgecompute.app)
-- Parallel NixOS deployment tool
-  [Colmena](https://github.com/nix-community/colmena) which I maintain ;)
-- Paid search engine [Kagi](https://kagi.com), you control the ranking
-- [NixOS](https://nixos.org) for your next OS
-- Self-hostable code search engine [Zoekt](https://github.com/sourcegraph/zoekt)
-- Get an amateur radio license, my callsign is KC1VZR
-- Email over radio with [Winlink](https://winlink.org) +
-  [Pat](https://github.com/la5nta/pat)
-- [Tailscale](https://tailscale.com),
-  [Headscale](https://github.com/juanfont/headscale), or at least
-  [WireGuard](https://www.wireguard.com)
-- [Kanidm](https://kanidm.com) for OAuth/OIDC and read-only LDAP
-- Your PL journey should start with [OCaml](https://ocaml.org) and
-  [Dune](https://dune.build) is pretty good
-- Write a toy language?
-- Learn how to mechanize proofs?
-- [Cobalt](https://cobalt.tools/about/general), yet another online FFmpeg
-  wrapper, but nice
-- Cloudflare's
-  [public RTR server](https://github.com/cloudflare/rpki-rtr-client) for route
-  filtering
-- Secure NTP with [`ntpd-rs`](https://github.com/pendulum-project/ntpd-rs) NTS
-- Tailscale doesn't cut it? Try [ranet](https://github.com/nickcao/ranet) IPsec
-  full mesh
-- I started [ranet3](https://ranet3.com), a high performance policy routed IPsec
-  mesh SD-WAN
 
 ![Recommended lifestyle?](/assets/static/img/home-4.avif)
 
