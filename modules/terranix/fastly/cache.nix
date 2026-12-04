@@ -53,6 +53,7 @@ in
       use_ssl = true;
       ssl_check_cert = true;
       min_tls_version = "1.3";
+      ssl_enable_pq_kex = "true";
       auto_loadbalance = false;
       weight = 100;
       between_bytes_timeout = 10000;
