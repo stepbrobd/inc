@@ -5,10 +5,9 @@ runs:
   using: composite
   steps:
     - name: Install Nix
-      uses: cachix/install-nix-action@v32.1.0
+      uses: nixos/nix-installer-action@v1.1.0
       with:
-        nix_path: nixpkgs=https://github.com/nixos/nixpkgs/archive/refs/heads/nixos-unstable.tar.gz
-        extra_nix_config: |
+        extra-conf: |
           accept-flake-config = true
           trusted-public-keys = cache.ysun.co-1:WxPYwT5g3kt9XhUhHPpNLZKI9HIOsVVAuqSHpok8Qt4= cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=
           substituters = https://cache.ysun.co https://cache.nixos.org
