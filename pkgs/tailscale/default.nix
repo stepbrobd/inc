@@ -14,9 +14,9 @@ let
   goRev = "ee691292343f9e120054d09de48b27f42af2af6c";
   goHash = "sha256-Qmy06FkeFkjqCo1FLSD9dO7hTvdo/gC2VACJniuiQBU=";
 
-  tsVersion = "1.107.104";
-  tsRev = "aeb0f740f509cbfa4655453c5583868ed8835cd7";
-  tsHash = "sha256-tSaT+MrMn8hiovR0Bj9rsrfK8Qf2aSoUrDHN1pNZHZM=";
+  tsVersion = "1.107.107";
+  tsRev = "057cb155df4eb65c996debc5a1bb5ef5dbe77b1a";
+  tsHash = "sha256-dvec+9iJK1mdKDdH502xQcPmSs9RdTIGxolm2+YPYRM=";
 
   vendorHash = "sha256-o/qFbff3o7PvNxNotnkw3FRz6iPSyOYW36Us1KMNda4=";
 
