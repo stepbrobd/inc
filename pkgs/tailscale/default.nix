@@ -14,11 +14,11 @@ let
   goRev = "ee691292343f9e120054d09de48b27f42af2af6c";
   goHash = "sha256-Qmy06FkeFkjqCo1FLSD9dO7hTvdo/gC2VACJniuiQBU=";
 
-  tsVersion = "1.107.77";
-  tsRev = "ec75c026e4129e5f90be882f9851b9d1e5877055";
-  tsHash = "sha256-1FdeVjtCly9q9aw7xigN1xubhub/pgAmU5QbozvHwM0=";
+  tsVersion = "1.107.104";
+  tsRev = "aeb0f740f509cbfa4655453c5583868ed8835cd7";
+  tsHash = "sha256-tSaT+MrMn8hiovR0Bj9rsrfK8Qf2aSoUrDHN1pNZHZM=";
 
-  vendorHash = "sha256-GXIh1xGfH5ixVXUkazObeUCEJq20QoUR4j4LFVPrNrs=";
+  vendorHash = "sha256-o/qFbff3o7PvNxNotnkw3FRz6iPSyOYW36Us1KMNda4=";
 
   builderArg = lib.findSingle
     (n: lib.hasPrefix "buildGo" n && lib.hasSuffix "Module" n)
