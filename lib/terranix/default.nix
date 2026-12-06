@@ -228,11 +228,20 @@ rec {
       zoneSettings;
 
   forZone = zone: lib.mapAttrs (_: record: mkRecord zone record);
+
+  mkFQDN =
+    zone: name:
+    if name == "@" || name == zone then zone
+    else if lib.hasSuffix ".${zone}" name then name
+    else "${name}.${zone}";
+
   mkRecord =
     zone: record: {
       zone_id = ''''${data.sops_file.secrets.data["cloudflare.zone_id.${zone}"]}'';
       ttl = 1;
-    } // record;
+    } // record // {
+      name = mkFQDN zone record.name;
+    };
   # address records of the ACNS host ns.<zone> all zones in the account delegates to these
   mkAcnsRecord =
     zone: prefix:
