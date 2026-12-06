@@ -50,7 +50,7 @@ in
         type = "TXT";
         proxied = false;
         name = "openai-business-profile";
-        content = ''"openai-business-profile=6hY3S2AK2oxBMV4cdcDrpZ7tsqAxE-Z2jxwYqSLSPmI"'';
+        content = ''"openai-business-profile=tnYImO_pfgDe0XGX21mXcJmyCcfvhmjCQl8JByjH6XI"'';
         comment = "OpenAI - Business Profile Verification";
       };
     } // mkPurelyMailRecord
