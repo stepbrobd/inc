@@ -45,6 +45,14 @@ in
         content = ''"google-site-verification=gG9sn5HAM4UwdwHUn3T9L1nAQv2bkv8QvVpi6cW8Am8"'';
         comment = "Google - Search Console";
       };
+
+      com_ranet3_openai_business_profile = {
+        type = "TXT";
+        proxied = false;
+        name = "openai-business-profile";
+        content = ''"openai-business-profile=6hY3S2AK2oxBMV4cdcDrpZ7tsqAxE-Z2jxwYqSLSPmI"'';
+        comment = "OpenAI - Business Profile Verification";
+      };
     } // mkPurelyMailRecord
     "ranet3.com"
     "com_ranet3"
