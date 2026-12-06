@@ -68,7 +68,6 @@
     colmena.inputs.nixpkgs.follows = "nixpkgs";
     colmena.inputs.stable.follows = "nixpkgs";
     colmena.inputs.systems.follows = "systems";
-    colmena.inputs.nix-github-actions.follows = "";
     compat.url = "github:nixos/flake-compat";
     compat.flake = false;
     cornflake.url = "github:jzbor/cornflakes";
