@@ -31,8 +31,8 @@ in
     # systemd only (nix-darwin dont have these options)
     ({ options, ... }: {
       config = lib.optionalAttrs (options ? systemd) (lib.mkIf (hasTag "ranet3") {
-        sops.secrets."ranet3/prv".restartUnits = [ config.systemd.services.ranet3.name ];
-        sops.secrets."ranet3/trust".reloadUnits = [ config.systemd.services.ranet3.name ];
+        sops.secrets.ranet.restartUnits = [ config.systemd.services.ranet3.name ];
+        sops.secrets.gravity.reloadUnits = [ config.systemd.services.ranet3.name ];
 
         users.users.ysun.extraGroups = [ cfg.group ];
 
@@ -117,12 +117,8 @@ in
       }
     ];
 
-    sops.secrets."ranet3/prv".mode = "600";
-    sops.secrets."ranet3/trust" = {
-      sopsFile = pkgs.gravity.trust;
-      format = "binary";
-      mode = "0400";
-    };
+    sops.secrets.ranet.mode = "600";
+    sops.secrets.gravity.sopsFile = pkgs.gravity.full;
 
     networking.ranet3 = {
       enable = true;
@@ -130,9 +126,8 @@ in
       settings = {
         node = "${bp.ranet.organization}/${config.networking.hostName}";
         auth = {
-          authority = [ (lib.trim (builtins.readFile pkgs.gravity.authority)) ];
-          trust = config.sops.secrets."ranet3/trust".path;
-          keys = [ config.sops.secrets."ranet3/prv".path ];
+          trust = config.sops.secrets.gravity.path;
+          key = config.sops.secrets.ranet.path;
         };
         link = {
           inherit port;

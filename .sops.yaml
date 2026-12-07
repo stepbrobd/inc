@@ -191,8 +191,6 @@ creation_rules:
     key_groups: [{ age: [*framework, *macbook, *xps, *montmartre] }]
 
   # shared (ysun + hosts)
-  - path_regex: pkgs/ranet3/trust\.enc$
-    key_groups: [{ age: *wildcard }]
   - path_regex: pkgs/gravity/secrets\.yaml$
     key_groups: [{ age: *wildcard }]
   - path_regex: lib/secrets\.yaml$
