@@ -39,5 +39,10 @@ let
   };
 in
 ((formats.json { }).generate "gravity.json" registry).overrideAttrs {
-  passthru = { inherit registry; full = ./secrets.yaml; };
+  passthru = {
+    inherit registry;
+    full = ./secrets.yaml;
+    authority = ../ranet3/authority.pub;
+    trust = ../ranet3/trust.enc;
+  };
 }
