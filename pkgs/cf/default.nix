@@ -7,14 +7,14 @@
 stdenvNoCC.mkDerivation (finalAttrs: {
   meta.mainProgram = "cf";
   pname = "cf";
-  version = "1.0.0-rc.7";
+  version = "1.0.0-rc.9";
 
   passthru.autobump = true;
   passthru.autobumpArgs = [ "--version=unstable" ];
 
   src = fetchzip {
     url = "https://registry.npmjs.org/cf/-/cf-${finalAttrs.version}.tgz";
-    hash = "sha256-OdgBDGEVjpgNZsIQmspaUO+zGTtqPS1cG3vZxlj4JfA=";
+    hash = "sha256-134WVvzb+tdnLySBqI+NRoZe42+s8Y9KSS+H1CYTVQQ=";
   };
 
   nativeBuildInputs = [ makeBinaryWrapper ];
