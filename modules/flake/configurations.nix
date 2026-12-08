@@ -90,6 +90,7 @@ let
           users = serverUsers;
           names = [
             "baldy" # NetActuate, Los Angeles, 2 vCPU, 8GB RAM, 100GB Storage
+            "bluebell" # MoeDove, Maidstone, 4 vCPU, 4GB RAM, 40GB Storage
             "butte" # Virtua Cloud, Paris, 2 vCPU, 2GB RAM, 60GB Storage
             "cradle" # NetActuate, Sydney, 2 vCPU, 8GB RAM, 100GB Storage
             "faber" # Vultr, Singapore, 2 vCPU, 4GB RAM, 80GB Storage
