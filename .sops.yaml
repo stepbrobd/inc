@@ -9,6 +9,7 @@ keys:
 
   hosts: &hosts
     - &baldy age1z9lj8dhfs84z9gngjgydn5zmyftnn58ns2llxckd2kpd6j7nd4nq0pgya5
+    - &bluebell age14a9flsktcu5w6sxgqak04h7l4t68hxe4dafawk2w8x89u4g4pf3sra002e
     - &butte age1js9g9de2g2hqtzfhaepn9uff3n8f3m0xnkneyslsd28xs4pnmfxsuvthaj
     - &cradle age13ezermywyfeu7c04nka0jm4vj6gqnhg7cqh0lg75k9r0zuqfhajse7zndt
     - &faber age10r8mqwa6g8wz86ggk5thkekcsdga8vmuh6at02m76fdrudja3ddsqgmlvl
@@ -37,6 +38,7 @@ keys:
 
     # hosts
     - *baldy
+    - *bluebell
     - *butte
     - *cradle
     - *faber
@@ -78,6 +80,9 @@ creation_rules:
   # hosts/baldy (ysun + baldy)
   - path_regex: hosts/baldy/secrets\.yaml$
     key_groups: [{ age: [*framework, *macbook, *xps, *baldy] }]
+  # hosts/bluebell (ysun + bluebell)
+  - path_regex: hosts/bluebell/secrets\.yaml$
+    key_groups: [{ age: [*framework, *macbook, *xps, *bluebell] }]
   # hosts/butte (ysun + butte)
   - path_regex: hosts/butte/secrets\.yaml$
     key_groups: [{ age: [*framework, *macbook, *xps, *butte] }]
