@@ -10,13 +10,13 @@
 }:
 
 let
-  goVersion = "1.27.4";
-  goRev = "ee691292343f9e120054d09de48b27f42af2af6c";
-  goHash = "sha256-Qmy06FkeFkjqCo1FLSD9dO7hTvdo/gC2VACJniuiQBU=";
+  goVersion = "1.27.5";
+  goRev = "b82362c376a92b06f470b87328cd7ba759e75604";
+  goHash = "sha256-cu7rhmR8+UCp87WlzhqScT3Q19TEaswQJDapizDhrc4=";
 
-  tsVersion = "1.107.136";
-  tsRev = "1780eabbda8083e9a28aadf78912dce4ad215b76";
-  tsHash = "sha256-soohXeCvQmE0J+EH9w/gZ32QnVgaDk237PWBuH90Hq0=";
+  tsVersion = "1.107.152";
+  tsRev = "dbe00de7d3bff9989a92ff97d9b6585edff3d67d";
+  tsHash = "sha256-8SKhCPSWl/DD55V9LFLQteF5mCkWZj43ElI0BHr69dc=";
 
   vendorHash = "sha256-eVC72BHz0FMMf4O4WAYbe/g4o9oOHnjzZzIC6EzQ6rk=";
 
