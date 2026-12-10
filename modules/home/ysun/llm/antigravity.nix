@@ -1,6 +1,7 @@
 {
   programs.antigravity-cli = {
     enable = true;
+    mutableSettings = true;
 
     context.AGENTS = ./context.md;
 

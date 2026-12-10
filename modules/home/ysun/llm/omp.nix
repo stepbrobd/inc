@@ -4,11 +4,16 @@
   home.packages = [ pkgs.omp ];
   home.sessionVariables.PI_CONFIG_DIR = lib.removePrefix "${config.home.homeDirectory}/" "${config.xdg.configHome}/omp";
 
-  xdg.configFile = {
-    "omp/agent/AGENTS.md".source = ./context.md;
-    "omp/agent/config.yaml" = {
-      force = true;
-      source = (pkgs.formats.yaml { }).generate "omp.yaml" {
+  xdg.configFile."omp/agent/AGENTS.md".source = ./context.md;
+
+  home.activation.ompConfig = lib.hm.dag.entryAfter [ "linkGeneration" ] (
+    lib.hm.generators.mkImpureConfigMerger {
+      inherit pkgs;
+      format = "yaml";
+      empty = "{}";
+      jqOperation = "$dynamic * $static";
+      path = "${config.xdg.configHome}/omp/agent/config.yaml";
+      staticSettings = (pkgs.formats.yaml { }).generate "omp.yaml" {
         dev.autoqa = false;
         telemetry.otlpExportEnabled = false;
 
@@ -110,6 +115,6 @@
           blockImages = false;
         };
       };
-    };
-  };
+    }
+  );
 }

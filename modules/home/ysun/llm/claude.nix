@@ -6,6 +6,7 @@
     enable = true;
 
     configDir = "${config.xdg.configHome}/claude";
+    mutableSettings = true;
 
     context = ./context.md;
 
