@@ -1,0 +1,52 @@
+{ lib
+, buildGoLatestModule
+, fetchFromGitHub
+, makeWrapper
+, versionCheckHook
+}:
+
+buildGoLatestModule (finalAttrs: {
+  pname = "magpie";
+  version = "0.1.6138";
+
+  __structuredAttrs = true;
+
+  src = fetchFromGitHub {
+    owner = "yetone";
+    repo = "magpie";
+    tag = "v${finalAttrs.version}";
+    hash = "sha256-RgSjlqwBtUtUck2KLrONbi+65wGXgKUBIt4tZsV0i94=";
+  };
+
+  vendorHash = "sha256-ozysoQCKLAnZjuzJe2fCy/tx+ynui5aWGfXVW2Kqev8=";
+
+  env.CGO_ENABLED = 0;
+  tags = [ "nogui" "grpcnotrace" ];
+  subPackages = [ "." ];
+
+  ldflags = [
+    "-s"
+    "-X main.version=v${finalAttrs.version}"
+  ];
+
+  nativeBuildInputs = [ makeWrapper ];
+
+  postInstall = ''
+    wrapProgram $out/bin/magpie --set MAGPIE_NO_STATS 1
+  '';
+
+  doCheck = false;
+  doInstallCheck = true;
+  nativeInstallCheckInputs = [ versionCheckHook ];
+
+  passthru.autobump = true;
+
+  meta = {
+    description = "Local gateway that pools model subscriptions for coding agents";
+    homepage = "https://github.com/yetone/magpie";
+    changelog = "https://github.com/yetone/magpie/releases/tag/${finalAttrs.src.tag}";
+    license = lib.licenses.mit;
+    mainProgram = "magpie";
+    platforms = lib.platforms.linux ++ lib.platforms.darwin;
+  };
+})
