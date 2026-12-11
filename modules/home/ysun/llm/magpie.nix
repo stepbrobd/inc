@@ -9,10 +9,7 @@ let
   '';
 in
 lib.mkMerge [
-  {
-    home.packages = [ pkgs.magpie ];
-    home.sessionVariables.MAGPIE_BUN = lib.getExe pkgs.bun;
-  }
+  { home.packages = [ pkgs.magpie ]; }
 
   (lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
     launchd.agents.magpie = {
@@ -29,10 +26,64 @@ lib.mkMerge [
 
   (lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
     systemd.user.services.magpie = {
-      Unit.Description = "magpie gateway";
+      Unit.Description = "Magpie LLM gateway";
       Service.ExecStart = "${serve}";
       Service.Restart = "on-failure";
       Install.WantedBy = [ "default.target" ];
     };
   })
+
+  {
+    home.activation.magpieSettings = lib.hm.dag.entryAfter [ "linkGeneration" ] (
+      lib.hm.generators.mkImpureConfigMerger {
+        inherit pkgs;
+        format = "json";
+        empty = "{}";
+        mode = "600";
+        jqOperation = "$dynamic * $static";
+        path = "${config.xdg.configHome}/magpie/settings.json";
+        staticSettings = (pkgs.formats.json { }).generate "magpie.json" {
+          noAutoUpdate = true;
+          noStats = true;
+          noUsageStats = true;
+
+          redact = true;
+          redactModelOff = true;
+
+          sessionReads = {
+            asked = true;
+
+            agents = {
+              agy = true;
+              claude = true;
+              omp = true;
+              claude-desktop = false;
+              opencode = false;
+            };
+
+            kept = {
+              claude-desktop = true;
+              opencode = true;
+            };
+          };
+        };
+      }
+    );
+
+    home.activation.magpiePlugins = lib.hm.dag.entryAfter [ "linkGeneration" ] (
+      lib.hm.generators.mkImpureConfigMerger {
+        inherit pkgs;
+        format = "json";
+        empty = "{}";
+        mode = "600";
+        jqOperation = "$dynamic * $static";
+        path = "${config.xdg.configHome}/magpie/plugins.json";
+        staticSettings = (pkgs.formats.json { }).generate "plugins.json" {
+          plugins = map (p: { spec = "${p}"; }) (with pkgs.magpie.plugins; [
+            agy-cli
+          ]);
+        };
+      }
+    );
+  }
 ]
