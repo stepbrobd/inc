@@ -3,6 +3,7 @@
 , fetchFromGitHub
 , makeWrapper
 , versionCheckHook
+, bun
 }:
 
 buildGoLatestModule (finalAttrs: {
@@ -32,7 +33,10 @@ buildGoLatestModule (finalAttrs: {
   nativeBuildInputs = [ makeWrapper ];
 
   postInstall = ''
-    wrapProgram $out/bin/magpie --set MAGPIE_NO_STATS 1
+    wrapProgram $out/bin/magpie \
+      --set MAGPIE_BUN ${lib.getExe bun} \
+      --set MAGPIE_NO_STATS 1 \
+      --set MAGPIE_PARTNERS off
   '';
 
   doCheck = false;
