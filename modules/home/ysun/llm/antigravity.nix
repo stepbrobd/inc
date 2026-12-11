@@ -1,4 +1,11 @@
+{ config, lib, ... }:
+
 {
+  home.sessionVariables = {
+    AGY_CLI_DISABLE_AUTO_UPDATE = "true";
+    AGY_PATH = lib.getExe config.programs.antigravity-cli.package;
+  };
+
   programs.antigravity-cli = {
     enable = true;
     mutableSettings = true;
