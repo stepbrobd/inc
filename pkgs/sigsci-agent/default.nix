@@ -14,10 +14,10 @@ let
   base = "https://dl.signalsciences.net/sigsci-agent";
   suffix = lib.optionalString stdenvNoCC.hostPlatform.isAarch64 "_arm64";
 
-  version = "4.84.0";
+  version = "4.85.0";
   hashes = {
-    x86_64-linux = "sha256-mO3GwWCNh0S6V0z+LbRQ8BAp/VbrL0J1MSpnQod18GA=";
-    aarch64-linux = "sha256-iAXLjjx/6pCvbUhFbVFjjQvPuDF9Eigw8i+lNWBf6YI=";
+    x86_64-linux = "sha256-hSWfIeGKSFN3tQ5atPPMie8kDfnYHiZpfOY461vdWEI=";
+    aarch64-linux = "sha256-+l8MOvKJ4UGFPiEx+jy6o0QOPcbK83T9yU1EZPxmD5c=";
   };
 in
 stdenvNoCC.mkDerivation (finalAttrs: {
