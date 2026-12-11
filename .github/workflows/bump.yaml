@@ -40,21 +40,11 @@ jobs:
           BRANCH="bump/${TODAY}"
           git switch --force-create "$BRANCH"
 
-          # discover package attrs under pkgs/: a directory with a default.nix is a
-          # package (terminal); directories without one are scopes (e.g. ocamlPackages)
-          # and are recursed into. helper subdirs inside a package are skipped
           discover_attrs() {
-            local nix dir rel parent
+            local nix rel
             while IFS= read -r -d '' nix; do
-              dir=$(dirname "$nix")
-              rel=${dir#pkgs/}
-              parent=$(dirname "$rel")
-              local skip=false
-              while [[ "$parent" != "." && "$parent" != "/" ]]; do
-                if [[ -f "pkgs/${parent}/default.nix" ]]; then skip=true; break; fi
-                parent=$(dirname "$parent")
-              done
-              $skip && continue
+              rel=$(dirname "$nix")
+              rel=${rel#pkgs/}
               printf '%s\n' "${rel//\//.}"
             done < <(find pkgs -mindepth 2 -name default.nix -print0) | sort -u
           }
