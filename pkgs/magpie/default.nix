@@ -4,8 +4,12 @@
 , makeWrapper
 , versionCheckHook
 , bun
+, callPackage
 }:
 
+let
+  mkMagpiePlugin = callPackage ./plugin.nix { };
+in
 buildGoLatestModule (finalAttrs: {
   pname = "magpie";
   version = "0.1.6138";
@@ -43,7 +47,12 @@ buildGoLatestModule (finalAttrs: {
   doInstallCheck = true;
   nativeInstallCheckInputs = [ versionCheckHook ];
 
-  passthru.autobump = true;
+  passthru = {
+    autobump = true;
+    plugins = lib.genAttrs (lib.childDirsWithDefault ./plugins) (
+      id: callPackage ./plugins/${id} { inherit mkMagpiePlugin; }
+    );
+  };
 
   meta = {
     description = "Local gateway that pools model subscriptions for coding agents";
