@@ -34,59 +34,51 @@ lib.mkMerge [
   })
 
   {
-    home.activation.magpieSettings = lib.hm.dag.entryAfter [ "linkGeneration" ] (
-      lib.hm.generators.mkImpureConfigMerger {
-        inherit pkgs;
-        format = "json";
-        empty = "{}";
-        mode = "600";
-        jqOperation = "$dynamic * $static";
-        path = "${config.xdg.configHome}/magpie/settings.json";
-        staticSettings = (pkgs.formats.json { }).generate "magpie.json" {
-          noAutoUpdate = true;
-          noStats = true;
-          noUsageStats = true;
+    home.activation.magpie = lib.hm.dag.entryAfter [ "linkGeneration" ] (
+      lib.concatMapAttrsStringSep "\n"
+        (name: value: lib.hm.generators.mkImpureConfigMerger {
+          inherit pkgs;
+          format = "json";
+          empty = "{}";
+          mode = "600";
+          jqOperation = "$dynamic * $static";
+          path = "${config.xdg.configHome}/magpie/${name}.json";
+          staticSettings = (pkgs.formats.json { }).generate "magpie-${name}.json" value;
+        })
+        {
+          settings = {
+            noAutoUpdate = true;
+            noStats = true;
+            noUsageStats = true;
 
-          redact = true;
-          redactModelOff = true;
+            redact = true;
+            redactModelOff = true;
 
-          # inherit auto compact config
-          agentContexts.claude."*" = config.programs.claude-code.settings.autoCompactWindow;
+            # inherit auto compact config
+            agentContexts.claude."*" = config.programs.claude-code.settings.autoCompactWindow;
 
-          sessionReads = {
-            asked = true;
+            sessionReads = {
+              asked = true;
 
-            agents = {
-              agy = true;
-              claude = true;
-              omp = true;
-              claude-desktop = false;
-              opencode = false;
-            };
+              agents = {
+                agy = true;
+                claude = true;
+                omp = true;
+                claude-desktop = false;
+                opencode = false;
+              };
 
-            kept = {
-              claude-desktop = true;
-              opencode = true;
+              kept = {
+                claude-desktop = true;
+                opencode = true;
+              };
             };
           };
-        };
-      }
-    );
 
-    home.activation.magpiePlugins = lib.hm.dag.entryAfter [ "linkGeneration" ] (
-      lib.hm.generators.mkImpureConfigMerger {
-        inherit pkgs;
-        format = "json";
-        empty = "{}";
-        mode = "600";
-        jqOperation = "$dynamic * $static";
-        path = "${config.xdg.configHome}/magpie/plugins.json";
-        staticSettings = (pkgs.formats.json { }).generate "plugins.json" {
-          plugins = map (p: { spec = "${p}"; }) (with pkgs.magpie.plugins; [
+          plugins.plugins = lib.map (p: { spec = "${p}"; }) (with pkgs.magpie.plugins; [
             agy-cli
           ]);
-        };
-      }
+        }
     );
   }
 ]
