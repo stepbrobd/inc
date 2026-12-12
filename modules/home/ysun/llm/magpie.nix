@@ -50,6 +50,9 @@ lib.mkMerge [
           redact = true;
           redactModelOff = true;
 
+          # inherit auto compact config
+          agentContexts.claude."*" = config.programs.claude-code.settings.autoCompactWindow;
+
           sessionReads = {
             asked = true;
 
