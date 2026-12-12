@@ -15,4 +15,4 @@ imagesize    = "0.15"
 jiff         = { version = "1", features = ["serde"] }
 math-core    = "0.9"
 serde        = { version = "1", features = ["derive"] }
-serde-saphyr = "2.2"
+serde-saphyr = "3.0"
