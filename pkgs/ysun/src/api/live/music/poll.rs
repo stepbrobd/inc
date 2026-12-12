@@ -11,7 +11,8 @@ use tokio::sync::watch;
 
 use super::apple::{Apple, Attributes, Failure};
 use super::model::{
-    DEAD_AFTER, INTERVAL, MAX_INTERVAL, Snapshot, Step, Track, Tracker, artwork, origin, wall,
+    ARTWORK_REFRESH, DEAD_AFTER, INTERVAL, MAX_INTERVAL, Snapshot, Step, Track, Tracker, artwork,
+    origin, wall,
 };
 
 /// storefront ids with their default language, and the account's storefront
@@ -26,6 +27,8 @@ pub struct Poll {
     tracker: Tracker,
     storefronts: Option<Storefronts>,
     interval: Duration,
+    /// the last artwork refresh
+    refreshed: Instant,
     /// a failure streak was already reported
     reported: bool,
 }
@@ -38,6 +41,7 @@ impl Poll {
             tracker: Tracker::default(),
             storefronts: None,
             interval: INTERVAL,
+            refreshed: Instant::now(),
             reported: false,
         }
     }
@@ -72,6 +76,17 @@ impl Poll {
                 let step = self
                     .tracker
                     .success(now, head.as_ref().map(|h| h.id.as_str()));
+                if let (Step::Keep, Some(head)) = (&step, &head)
+                    && now.saturating_duration_since(self.refreshed) >= ARTWORK_REFRESH
+                {
+                    let url = head.attributes.artwork.as_ref().map(|a| artwork(&a.url));
+                    self.publish.send_modify(|snapshot| {
+                        if let Some(snapshot) = snapshot {
+                            Arc::make_mut(snapshot).track.artwork = url;
+                        }
+                    });
+                    self.refreshed = now;
+                }
                 if let (Step::New { start }, Some(head)) = (step, head) {
                     let track = self.resolve(head.catalog, head.attributes);
                     let played = start.map(|start| wall(start, Instant::now(), Timestamp::now()));

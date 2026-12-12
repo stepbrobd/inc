@@ -15,13 +15,15 @@ pub const LAG: Duration = Duration::from_secs(2);
 pub const DEAD_AFTER: Duration = Duration::from_secs(15 * 60);
 /// three times the 72 px the card shows on wide screens
 pub const ARTWORK_SIZE: u32 = 216;
+/// apple signs the artwork urls of purchased and uploaded songs for 24 h
+pub const ARTWORK_REFRESH: Duration = Duration::from_secs(60 * 60);
 
 /// isrc prefixes that name no country: international, the us codes for distributors, and tc,
 /// which is turks and caicos in iso 3166 but was seen on a tunecore japan release
 const NO_COUNTRY: [&str; 5] = ["zz", "qm", "qt", "qz", "tc"];
 
 /// serialized as the response's track
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Track {
     pub title: String,
     pub artist: String,
@@ -38,6 +40,7 @@ pub struct Track {
     pub artwork: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct Snapshot {
     pub track: Track,
     /// estimated start, none when the play began before this process saw it
