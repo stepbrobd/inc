@@ -6,7 +6,7 @@
 
   xdg.configFile."omp/agent/AGENTS.md".source = ./context.md;
 
-  home.activation.ompConfig = lib.hm.dag.entryAfter [ "linkGeneration" ] (
+  home.activation.omp = lib.hm.dag.entryAfter [ "linkGeneration" ] (
     lib.hm.generators.mkImpureConfigMerger {
       inherit pkgs;
       format = "yaml";
