@@ -713,11 +713,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796690120,
-        "narHash": "sha256-EJ5V/LImejKyv4lsgKFqRDYY2Vcv35kLhqBvxo1LPiw=",
+        "lastModified": 1797131820,
+        "narHash": "sha256-//CXppNFh8VCnDguGErEaCtYfa82IdvYBNjeSXNqZUs=",
         "owner": "ranet3",
         "repo": "ranet3",
-        "rev": "e42c0a11d186514c26dd4e85646a6b4e11acf007",
+        "rev": "95c13c8978f16d7c9b9f9a28e0f0ada3501fa128",
         "type": "github"
       },
       "original": {
