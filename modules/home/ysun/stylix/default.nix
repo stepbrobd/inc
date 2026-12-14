@@ -67,5 +67,8 @@
     nixvim.enable = false;
     noctalia-shell.enable = false;
     noctalia.enable = false;
+
+    # unused
+    river.enable = false;
   };
 }
