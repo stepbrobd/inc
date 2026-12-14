@@ -132,7 +132,14 @@ in
         auth = {
           authority = [ (lib.trim (builtins.readFile pkgs.gravity.authority)) ];
           trust = config.sops.secrets."ranet3/trust".path;
-          keys = [ config.sops.secrets."ranet3/prv".path ];
+          keys = [
+            config.sops.secrets."ranet3/prv".path
+            (
+              if isLinux then "/var/lib/ranet3/mldsa87.pem"
+              else if pkgs.stdenv.hostPlatform.isDarwin then "/var/db/ranet3/mldsa87.pem"
+              else abort "Unsupported OS"
+            )
+          ];
         };
         link = {
           inherit port;
@@ -150,6 +157,14 @@ in
         };
         cap.transit = lib.mkIf isServer { };
         cap.babel.cost.extra.foreign = 32;
+        cap.crypto.ike = {
+          sig = [ "mldsa87" "ed25519" ];
+          kex = [ "p384+mlkem1024" "x25519" ];
+          pq = {
+            kex = "preferred";
+            sig = "preferred";
+          };
+        };
         cap.segment = lib.mkIf isServer {
           local = [
             { sid = "${gravityBase}6::1"; behavior = "End.DT46"; }
