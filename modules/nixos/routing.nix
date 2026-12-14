@@ -192,52 +192,51 @@ in
           };
       };
     }
-    (lib.mkIf exit {
-      systemd.network.networks."10-loopback" = {
-        name = "lo";
-        # TODO: FIXME: make 192.104.136.0/24 temporarily pingable on BGP exit nodes
-        routes = [{ Destination = "192.104.136.0/24"; Type = "local"; }];
-        # can be removed but also drop the below firewall rules for bgo.tools art drawn in hilbert curve
-      };
-      #   ................
-      #   ....#...#..#....
-      #   ....##..####....
-      #   ....##...##.....
-      #   ..#########..#..
-      #   .....#....##.#..
-      #   ....##....####..
-      #   #####......#####
-      #   #####......#####
-      #   ..####....##....
-      #   ..#.##....#.....
-      #   ..#..#########..
-      #   .....##...##....
-      #   ....####..##....
-      #   ....#..#...#....
-      #   ................
-      networking.nftables.tables.snowflake = (
-        let
-          # one list per row left to right
-          lit = lib.concatLists [
-            [ ]
-            [ 17 233 238 ]
-            [ 30 29 230 231 226 225 ]
-            [ 31 28 228 227 ]
-            [ 54 53 32 35 36 37 218 219 220 201 ]
-            [ 34 221 222 200 ]
-            [ 46 45 210 209 204 205 ]
-            [ 63 62 49 48 47 208 207 206 193 192 ]
-            [ 64 67 68 69 122 133 186 187 188 191 ]
-            [ 71 70 121 120 135 134 ]
-            [ 72 118 119 136 ]
-            [ 75 116 115 112 143 140 139 138 181 180 ]
-            [ 97 110 158 159 ]
-            [ 99 98 109 108 157 156 ]
-            [ 100 107 155 ]
-            [ ]
-          ];
-        in
-        {
+    (lib.mkIf exit (
+      let
+        # TODO: FIXME: bgp.tools art drawn in hilbert curve by the pingable addresses of 192.104.136.0/24 on BGP exit nodes
+        #   ................
+        #   ....#...#..#....
+        #   ....##..####....
+        #   ....##...##.....
+        #   ..#########..#..
+        #   .....#....##.#..
+        #   ....##....####..
+        #   #####......#####
+        #   #####......#####
+        #   ..####....##....
+        #   ..#.##....#.....
+        #   ..#..#########..
+        #   .....##...##....
+        #   ....####..##....
+        #   ....#..#...#....
+        #   ................
+        # one list per row left to right
+        lit = lib.concatLists [
+          [ ]
+          [ 17 233 238 ]
+          [ 30 29 230 231 226 225 ]
+          [ 31 28 228 227 ]
+          [ 54 53 32 35 36 37 218 219 220 201 ]
+          [ 34 221 222 200 ]
+          [ 46 45 210 209 204 205 ]
+          [ 63 62 49 48 47 208 207 206 193 192 ]
+          [ 64 67 68 69 122 133 186 187 188 191 ]
+          [ 71 70 121 120 135 134 ]
+          [ 72 118 119 136 ]
+          [ 75 116 115 112 143 140 139 138 181 180 ]
+          [ 97 110 158 159 ]
+          [ 99 98 109 108 157 156 ]
+          [ 100 107 155 ]
+          [ ]
+        ];
+      in
+      {
+        systemd.network.networks."10-loopback" = {
+          name = "lo";
+          routes = lib.map (o: { Destination = "192.104.136.${toString o}/32"; Type = "local"; }) lit;
+        };
+        networking.nftables.tables.snowflake = {
           family = "ip";
           content = ''
             set lit {
@@ -245,14 +244,14 @@ in
               elements = { ${lib.concatMapStringsSep ", " (o: "192.104.136.${toString o}") lit} }
             }
 
-            chain input {
-              type filter hook input priority filter; policy accept;
-              icmp type echo-request ip daddr 192.104.136.0/24 ip daddr != @lit drop
+            chain prerouting {
+              type filter hook prerouting priority filter; policy accept;
+              ip daddr 192.104.136.0/24 ip daddr != @lit drop
             }
           '';
-        }
-      );
-    })
+        };
+      }
+    ))
     {
       services.prometheus.exporters.bird = {
         enable = config.services.bird.enable && config.services.victoriametrics.enable;
