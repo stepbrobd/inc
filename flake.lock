@@ -547,22 +547,6 @@
         "type": "github"
       }
     },
-    "nix": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1797003655,
-        "narHash": "sha256-TFRjxVfTgKDpVYBTcrJVHWEVa0r0twKhx0R9ACYSujo=",
-        "owner": "nixos",
-        "repo": "nix",
-        "rev": "41d1a01aa0e0ff0acf55c23e009c768c7954f1e7",
-        "type": "github"
-      },
-      "original": {
-        "owner": "nixos",
-        "repo": "nix",
-        "type": "github"
-      }
-    },
     "nixos-images": {
       "inputs": {
         "nixos-stable": [
@@ -778,7 +762,6 @@
         "llm": "llm",
         "mango": "mango",
         "niks3": "niks3",
-        "nix": "nix",
         "nixpkgs": "nixpkgs",
         "nixvim": "nixvim",
         "noctalia": "noctalia",
