@@ -10,8 +10,6 @@ let
 
   peer = upstream: family: address: {
     from = upstream;
-    # TODO: enable once moedove confirms the session
-    disabled = true;
     source-address = local.${family};
     neighbor = { inherit address; as = 44324; };
   };
