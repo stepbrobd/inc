@@ -19,6 +19,9 @@ exclude = [
   "legacyPackages.aarch64-darwin.jitsi-openid", # unused
   "legacyPackages.aarch64-linux.jitsi-openid",  # unused
 
+  "legacyPackages.aarch64-darwin.chatgpt",        # homebrew cask
+  "legacyPackages.aarch64-darwin.claude-desktop", # homebrew cask
+
   "legacyPackages.aarch64-darwin.grafana", # unsupported
 
   "legacyPackages.aarch64-darwin.plausible", # unsupported
