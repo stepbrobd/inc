@@ -30,8 +30,6 @@
             overlays = with inputs; [
               self.overlays.default
               colmena.overlays.default
-              noctalia.overlays.default
-              noctalia-greeter.overlays.default
               rust-overlay.overlays.default
               terraform-providers.overlays.default
             ];
@@ -108,10 +106,6 @@
     mango.inputs.scenefx.inputs.systems.follows = "systems";
     mango.inputs.scenefx.inputs.flake-utils.follows = "utils";
     # n
-    noctalia.url = "github:noctalia-dev/noctalia";
-    noctalia.inputs.nixpkgs.follows = "nixpkgs";
-    noctalia-greeter.url = "github:noctalia-dev/noctalia-greeter";
-    noctalia-greeter.inputs.nixpkgs.follows = "nixpkgs";
     niks3.url = "github:mic92/niks3";
     niks3.inputs.nixpkgs.follows = "nixpkgs";
     nixvim.url = "github:nix-community/nixvim";

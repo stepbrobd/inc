@@ -1,4 +1,4 @@
-{ lib, inputs, ... }:
+{ lib, ... }:
 
 { config
 , pkgs
@@ -12,10 +12,6 @@ let
   hasTag = lib.hasTag osConfig.networking.hostName;
 in
 {
-  # home-manager added programs.noctalia since 2026-08
-  disabledModules = [ "programs/noctalia" ];
-  imports = [ inputs.noctalia.homeModules.default ];
-
   config = lib.mkMerge [
     (lib.mkIf (hasTag "noctalia") {
       programs.noctalia.enable = lib.mkDefault true;

@@ -3,14 +3,13 @@
 { config, pkgs, ... }:
 
 let
-  inherit (lib) elem head mkIf mkMerge mkOption types;
+  inherit (lib) attrNames elem head mkIf mkMerge mkOption types;
 
   cfg = config.services.desktopManager;
 in
 {
   imports = [
     inputs.mango.nixosModules.mango
-    inputs.noctalia-greeter.nixosModules.default
   ];
 
   options.services.desktopManager = {
@@ -110,8 +109,7 @@ in
 
       services.displayManager.noctalia-greeter = {
         enable = true;
-        package = pkgs.noctalia-greeter;
-        passwordless-sync-users = [ "ysun" ];
+        passwordlessSyncUsers = attrNames lib.blueprint.users;
         settings = {
           session.default = head cfg.enabled;
           user.default = "ysun";
