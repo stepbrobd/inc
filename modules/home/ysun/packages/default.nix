@@ -29,7 +29,9 @@ in
   ++ (lib.optionals isGraphical [
     # imported to graphical linux machines
     beeper
+    chatgpt
     cider-2
+    claude-desktop
     (obs-studio.override { browserSupport = false; })
     osu-lazer-bin
     pinentry-all

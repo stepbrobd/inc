@@ -50,6 +50,8 @@ in
       "alcove"
       "beeper"
       "betterdisplay"
+      "chatgpt"
+      "claude"
       "container"
       "discord"
       "google-chrome"
