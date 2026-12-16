@@ -43,7 +43,6 @@ let
       laptopModules = with inputs; [
         disko.nixosModules.disko
         lanzaboote.nixosModules.lanzaboote
-        generators.nixosModules.all-formats
         hardware.nixosModules.common-hidpi
         self.nixosModules.common
         self.nixosModules.cross

@@ -66,16 +66,12 @@
     colmena.inputs.systems.follows = "systems";
     compat.url = "github:nixos/flake-compat";
     compat.flake = false;
-    cornflake.url = "github:jzbor/cornflakes";
     crane.url = "github:ipetkov/crane";
     darwin.url = "github:nix-darwin/nix-darwin";
     darwin.inputs.nixpkgs.follows = "nixpkgs";
     disko.url = "github:nix-community/disko";
     disko.inputs.nixpkgs.follows = "nixpkgs";
     # g
-    generators.url = "github:nix-community/nixos-generators";
-    generators.inputs.nixpkgs.follows = "nixpkgs";
-    generators.inputs.nixlib.follows = "nixpkgs";
     gomod2nix.url = "github:nix-community/gomod2nix";
     gomod2nix.inputs.nixpkgs.follows = "nixpkgs";
     gomod2nix.inputs.flake-utils.follows = "utils";
@@ -154,10 +150,6 @@
     stylix.inputs.systems.follows = "systems";
     stylix.inputs.flake-parts.follows = "parts";
     stylix.inputs.nur.follows = "";
-    sweep.url = "github:jzbor/nix-sweep";
-    sweep.inputs.nixpkgs.follows = "nixpkgs";
-    sweep.inputs.cf.follows = "cornflake";
-    sweep.inputs.crane.follows = "crane";
     systems.url = "github:nix-systems/triplet";
     # t
     terraform-providers.url = "github:nix-community/nixpkgs-terraform-providers-bin";

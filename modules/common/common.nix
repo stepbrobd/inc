@@ -119,7 +119,6 @@ in
     alacritty.terminfo
 
     file
-    inputs.sweep.packages.${pkgs.stdenv.hostPlatform.system}.default
     nix-eval-jobs
     mtr
   ];

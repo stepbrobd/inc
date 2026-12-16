@@ -181,21 +181,6 @@
         "type": "github"
       }
     },
-    "cornflake": {
-      "locked": {
-        "lastModified": 1797294433,
-        "narHash": "sha256-nov5Zp9NCp0wASVrHgrTSelor2dz3Dleb+ZH4oIQQaQ=",
-        "owner": "jzbor",
-        "repo": "cornflakes",
-        "rev": "78be3e4edcecf05b6f0775f1751e3a6b765e623e",
-        "type": "github"
-      },
-      "original": {
-        "owner": "jzbor",
-        "repo": "cornflakes",
-        "type": "github"
-      }
-    },
     "crane": {
       "locked": {
         "lastModified": 1797378667,
@@ -304,29 +289,6 @@
       "original": {
         "owner": "oar-team",
         "repo": "nixos-g5k-image",
-        "type": "github"
-      }
-    },
-    "generators": {
-      "inputs": {
-        "nixlib": [
-          "nixpkgs"
-        ],
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1769813415,
-        "narHash": "sha256-nnVmNNKBi1YiBNPhKclNYDORoHkuKipoz7EtVnXO50A=",
-        "owner": "nix-community",
-        "repo": "nixos-generators",
-        "rev": "8946737ff703382fda7623b9fab071d037e897d5",
-        "type": "github"
-      },
-      "original": {
-        "owner": "nix-community",
-        "repo": "nixos-generators",
         "type": "github"
       }
     },
@@ -709,11 +671,9 @@
         "bun2nix": "bun2nix",
         "colmena": "colmena",
         "compat": "compat",
-        "cornflake": "cornflake",
         "crane": "crane",
         "darwin": "darwin",
         "disko": "disko",
-        "generators": "generators",
         "gomod2nix": "gomod2nix",
         "hardware": "hardware",
         "hm": "hm",
@@ -734,7 +694,6 @@
         "sops": "sops",
         "srvos": "srvos",
         "stylix": "stylix",
-        "sweep": "sweep",
         "systems": "systems",
         "terraform-providers": "terraform-providers",
         "terranix": "terranix",
@@ -939,32 +898,6 @@
       "original": {
         "owner": "nix-community",
         "repo": "stylix",
-        "type": "github"
-      }
-    },
-    "sweep": {
-      "inputs": {
-        "cf": [
-          "cornflake"
-        ],
-        "crane": [
-          "crane"
-        ],
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1789921895,
-        "narHash": "sha256-9EhZeHAafVjvHYXM8ZwSx55Yt7KxGEa4y32z8WET9ic=",
-        "owner": "jzbor",
-        "repo": "nix-sweep",
-        "rev": "9c66ccb60ce5b1a1b8e0d03d994b793803cfa529",
-        "type": "github"
-      },
-      "original": {
-        "owner": "jzbor",
-        "repo": "nix-sweep",
         "type": "github"
       }
     },
