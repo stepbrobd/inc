@@ -5,26 +5,26 @@ version: 'v0.0.3'
 workflows:
     '.github/workflows/bump.yaml':
         - 'actions/checkout@v7.0.1'
-        - 'nixos/nix-installer-action@v1.1.0'
+        - 'nixos/nix-installer-action@v1.1.1'
     '.github/workflows/ci.yaml': []
     '.github/workflows/deploy.yaml':
         - 'actions/checkout@v7.0.1'
-        - 'nixos/nix-installer-action@v1.1.0'
+        - 'nixos/nix-installer-action@v1.1.1'
         - 'tailscale/github-action@v4.4.0'
     '.github/workflows/merge.yaml': []
     '.github/workflows/sync.yaml': []
     '.github/workflows/terranix.yaml':
         - 'actions/checkout@v7.0.1'
-        - 'nixos/nix-installer-action@v1.1.0'
+        - 'nixos/nix-installer-action@v1.1.1'
 dependencies:
     'actions/checkout@v7.0.1':
         ref: 'v7.0.1'
         commit: 'sha1-3d3c42e5aac5ba805825da76410c181273ba90b1'
         owner_id: 44036562
         repo_id: 197814629
-    'nixos/nix-installer-action@v1.1.0':
-        ref: 'v1.1.0'
-        commit: 'sha1-525a109640dd0e2661aece85cabc342927c86c4e'
+    'nixos/nix-installer-action@v1.1.1':
+        ref: 'v1.1.1'
+        commit: 'sha1-a327cb1833c3e1477682d112e58a40b219d22b78'
         owner_id: 487568
         repo_id: 1140751168
     'tailscale/github-action@v4.4.0':

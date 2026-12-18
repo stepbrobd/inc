@@ -5,7 +5,7 @@ runs:
   using: composite
   steps:
     - name: Install Nix
-      uses: nixos/nix-installer-action@v1.1.0
+      uses: nixos/nix-installer-action@v1.1.1
       with:
         extra-conf: |
           accept-flake-config = true
