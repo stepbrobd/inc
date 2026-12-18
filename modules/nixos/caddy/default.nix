@@ -107,6 +107,7 @@ in
 
             dns cloudflare {env.CF_API_TOKEN}
             resolvers ::1 127.0.0.1
+            propagation_timeout 10m
           }
         }
 
