@@ -12,7 +12,7 @@ let
 in
 buildGoLatestModule (finalAttrs: {
   pname = "magpie";
-  version = "0.1.6649";
+  version = "0.1.6651";
 
   __structuredAttrs = true;
 
@@ -20,7 +20,7 @@ buildGoLatestModule (finalAttrs: {
     owner = "yetone";
     repo = "magpie";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-xw2Tgv+yd05N0wB+ysVAquq0QeobYzL/6uMMvKgfdWw=";
+    hash = "sha256-lnZGAv3aGAVo9ieqD9JVQPK8KvzdB8HD2WhlazfXulo=";
   };
 
   vendorHash = "sha256-abIR7/UhljflfPlRyKOJRUlT2VRpG/ytAW1ADlv4GSU=";
