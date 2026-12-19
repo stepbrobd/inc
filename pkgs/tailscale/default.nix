@@ -11,12 +11,12 @@
 
 let
   goVersion = "1.27.5";
-  goRev = "41ed4739f59c4bea76eb6075d81ca1fa469d9cb2";
-  goHash = "sha256-Uahiv64/FblwFVFN/aydHfHbAFezF5FCiaIaFKMOt44=";
+  goRev = "9e2a3199de226a7398b8453be6448d7b383aa40e";
+  goHash = "sha256-Uqwg/fWRmLjkCnhFTfF9KkoialKmeJ38lW1EWnNO5Wk=";
 
-  tsVersion = "1.107.288";
-  tsRev = "4c8d345da084de3d57aca45e35e72b446432c74d";
-  tsHash = "sha256-1fdkU+U7Qx0LK6vga5e0+s7NAIMszYRVw+A0M+ZZ9WU=";
+  tsVersion = "1.107.300";
+  tsRev = "6f3a7a0da92249fbf42880a18bb4649567fda9cb";
+  tsHash = "sha256-ZHgSgaQWle5TIoGBOd58UoDzw/jt/0UcBqNfYwiP8QE=";
 
   vendorHash = "sha256-zV+SyxrSjv4Iyf29FmfLlIU42a5sJzeNw1Ygnz6fiak=";
 
