@@ -8,6 +8,7 @@
     settings = {
       check_for_update_on_startup = false;
       model_reasoning_effort = "xhigh";
+      agents.max_concurrent_threads_per_session = 25;
 
       approval_policy = "never";
       sandbox_mode = "danger-full-access";
