@@ -63,6 +63,9 @@ mkDynamicAttrs {
           scopeValue.overrideScope
         else
           scopeValue.extend;
+
+      # e.g. nerd-fonts which has members but no fixpoint to extend
+      isPlainSet = hasScopeValue && isAttrs scopeValue && !isDerivation scopeValue && !isScope;
     in
     if hasDefaultNix then
       let
@@ -91,7 +94,20 @@ mkDynamicAttrs {
             };
           }
         )
-    # case 3: local scope (no default.nix, but has child dirs with default.nix)
+    # case 3: imported dir is a plain attrset in currentPrev
+    # merge into it upstream members but do not see local overrides as there's no fixpoint
+    else if isPlainSet && hasChildScopes then
+      scopeValue
+      // importPackagesTree {
+        dir = pkg;
+        currentFinal = currentFinal.${name};
+        currentPrev = scopeValue;
+        inheritedArgs = inheritedArgs // {
+          "${name}Final" = currentFinal.${name};
+          "${name}Prev" = scopeValue;
+        };
+      }
+    # case 4: local scope (no default.nix, but has child dirs with default.nix)
     else if hasChildScopes then
       makeScope callPackageWith
         (
