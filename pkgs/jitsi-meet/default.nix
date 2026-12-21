@@ -3,11 +3,11 @@
 }:
 
 pkgsPrev.jitsi-meet.overrideAttrs (final: prev: {
-  version = "1.0.9644";
+  version = "1.0.9754";
 
   src = fetchurl {
     url = "https://download.jitsi.org/jitsi-meet/src/jitsi-meet-${final.version}.tar.bz2";
-    hash = "sha256-byfBziQnP20OD0uZhOYaUE7IGfaBEr2i+AXVuAABkxs=";
+    hash = "sha256-+WnWVs9ToYKyGvPor/SPMJ5cRzbX/zLIs3uyKfsv1lA=";
   };
 
   patches = [ ./plausible.patch ];
