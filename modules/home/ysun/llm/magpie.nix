@@ -1,7 +1,13 @@
 { config, lib, osConfig, pkgs, ... }:
 
 let
+  plugins = {
+    inherit (pkgs.magpie.plugins) agy-tui;
+  };
+
   serve = pkgs.writeShellScript "magpie-serve" ''
+    # force restart when symlinked plugin changes
+    # ${lib.concatStringsSep " " (lib.attrValues plugins)}
     . ${osConfig.system.build.setEnvironment}
     unset __HM_SESS_VARS_SOURCED
     . ${config.home.sessionVariablesPackage}/etc/profile.d/hm-session-vars.sh
@@ -9,7 +15,12 @@ let
   '';
 in
 lib.mkMerge [
-  { home.packages = [ pkgs.magpie ]; }
+  {
+    home.packages = [ pkgs.magpie ];
+    xdg.dataFile = lib.mapAttrs'
+      (name: pkg: lib.nameValuePair "magpie/plugins/${name}" { source = pkg; })
+      plugins;
+  }
 
   (lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
     launchd.agents.magpie = {
@@ -75,9 +86,9 @@ lib.mkMerge [
             };
           };
 
-          plugins.plugins = lib.map (p: { spec = "${p}"; }) (with pkgs.magpie.plugins; [
-            agy-cli
-          ]);
+          plugins.plugins = lib.mapAttrsToList
+            (name: _: { spec = "${config.xdg.dataHome}/magpie/plugins/${name}"; })
+            plugins;
         }
     );
   }
