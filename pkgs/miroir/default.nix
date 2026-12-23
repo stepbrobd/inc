@@ -8,7 +8,7 @@
 
 buildGoLatestModule (finalAttrs: {
   pname = "miroir";
-  version = "2026.920.1";
+  version = "2026.1223.0";
 
   __structuredAttrs = true;
 
@@ -16,10 +16,10 @@ buildGoLatestModule (finalAttrs: {
     owner = "stepbrobd";
     repo = "miroir";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-RF3ohHOdj1WeZ641az7lcCJC/r/n6z4ITUZEVcFwIzo=";
+    hash = "sha256-B03WOdxGtyNCscy6vJRqTmQ6HTsj/kZFUSiDRv/55xY=";
   };
 
-  vendorHash = "sha256-MnLkrU8EjgYfj3Pz4a9KZObn60iR56ASWyhCskbWGiE=";
+  vendorHash = "sha256-U7FWRbOnRcyWFWIrcAdGDs9OgA1b6JYAUc5YzHNl3ro=";
 
   subPackages = [ "cmd/miroir" ];
 
