@@ -50,6 +50,7 @@
   };
 
   system.defaults = {
+    CustomUserPreferences."com.apple.airplay".AirPlayReceiverEnabled = false;
     CustomUserPreferences."~${config.system.primaryUser}/Library/Preferences/ByHost/com.apple.controlcenter".AirplayReceiverEnabled = false;
 
     dock = {
