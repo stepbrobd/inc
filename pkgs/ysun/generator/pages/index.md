@@ -46,15 +46,15 @@ Things I've worked on:
   [BIRD](https://trubka.network.cz/archives/search?mlist=bird-users%40network.cz&q=Yifei+Sun)
 - [Open source](https://github.com/stepbrobd/howfastly) Fastly
   [speedtest tool](https://speed.edgecompute.app)
-- Public stratum 1 time server with NTS
-  ([live statistics](https://time.ysun.co) and
-  [NTP Pool](https://www.ntppool.org/a/ysun))
+- Public stratum 1 time server with NTS ([live statistics](https://time.ysun.co)
+  and [NTP Pool](https://www.ntppool.org/a/ysun))
 - [RFM](https://github.com/stepbrobd/rfm): GRO/TSO aware flow monitor with
   dynamic sampling
 - Abusing GitHub Actions for Nix CI with
   [Atelier](https://github.com/stepbrobd/atelier)
-- [Terraform provider](https://github.com/stepbrobd/terraform-provider-arin)
-  for ARIN to manage RPKI ROAs, ASPAs, IRR objects, rDNS delegations, etc. declaratively
+- [Terraform provider](https://github.com/stepbrobd/terraform-provider-arin) for
+  ARIN to manage RPKI ROAs, ASPAs, IRR objects, rDNS delegations, etc.
+  declaratively
 - FOSDEM '27 talk on
   [NixOS modules from configuration language grammars](https://fosdem.org/2027/schedule/event/fosdem-2027-12500-turning-arbitrary-configuration-languages-into-nixos-modules-through-lexer-and-parser-specifications/)
 - FOSDEM '26 talk on
