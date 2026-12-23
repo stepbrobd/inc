@@ -7,6 +7,7 @@ let
     "gitlab"
     "inria"
     "sourcehut"
+    "tangled"
   ];
 in
 {

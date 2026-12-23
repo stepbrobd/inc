@@ -8,11 +8,6 @@ home = "~/Projects"
 repo = 1
 remote = 0
 
-[platform.codeberg]
-origin = false
-domain = "codeberg.org"
-user = "stepbrobd"
-
 [platform.github]
 origin = true
 domain = "github.com"
@@ -23,10 +18,20 @@ origin = false
 domain = "gitlab.com"
 user = "stepbrobd"
 
+[platform.tangled]
+origin = false
+domain = "tangled.org"
+user = "stepbrobd.com"
+
 [platform.sourcehut]
 origin = false
 domain = "git.sr.ht"
 user = "~stepbrobd"
+
+[platform.codeberg]
+origin = false
+domain = "codeberg.org"
+user = "stepbrobd"
 
 [platform.inria]
 origin = false
