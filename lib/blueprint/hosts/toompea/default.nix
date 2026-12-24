@@ -9,6 +9,7 @@ newHost (lib.fix (self: {
   providerName = "xTom";
   type = "server";
   tags = [ "router" "ranet3" "prometheus" "loki" "csp" "ci" ];
+  age = [ "age1ma866cuslrcgvtdjnnezy58smq66p2zsdduetm0deud2c4xxygts9vvm0k" ];
   meta = { city = "Tallinn"; region = "EE-37"; country = "EE"; continent = "Europe"; postal = "10111"; };
   interface = "ens18";
   ipv4 = "185.194.53.29";

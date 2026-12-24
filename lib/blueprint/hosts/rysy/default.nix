@@ -9,6 +9,7 @@ newHost (lib.fix (self: {
   providerName = "NetActuate";
   type = "server";
   tags = [ "router" "grafana" "backup" "ranet3" "prometheus" "loki" "csp" "ci" ];
+  age = [ "age1224uy4x89k8qg5ml3wvfx9w707necz44g7kk83aytjgvenzwmphqd9ynsj" ];
   meta = { city = "Warsaw"; region = "PL-14"; country = "PL"; continent = "Europe"; postal = "00-001"; };
   interface = "ens3";
   ipv4 = "45.159.98.222";

@@ -9,6 +9,7 @@ newHost (lib.fix (self: {
   providerName = "POZMAN";
   type = "server";
   tags = [ "routee" "ranet3" "prometheus" "loki" "ci" ];
+  age = [ "age1e8lt7zwnd4gf56ew4awdreh8yftyy4c3vmz9nv6l8dsdvue5vshq08ncja" ];
   meta = { city = "Poznan"; region = "PL-30"; country = "PL"; continent = "Europe"; postal = "61-101"; };
   interface = "ens4";
   ipv4 = "62.3.175.30";

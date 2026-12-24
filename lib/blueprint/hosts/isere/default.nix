@@ -9,6 +9,7 @@ newHost (lib.fix (self: {
   providerName = "Raspberry Pi 5B";
   type = "server";
   tags = [ "rpi" "routee" "home-assistant" "vaultwarden" "paperless" "ntpd-rs" "backup" "ranet3" "prometheus" "loki" "ci" ];
+  age = [ "age176zkrrgc4p4r49lm7aeck633t3xlh90dqwzqayqe0evk68q7vy7saacjrv" ];
   meta = { city = "Grenoble"; region = "FR-ARA"; country = "FR"; continent = "Europe"; postal = "38000"; };
   interface = "end0";
   ipv4 = "88.140.186.193";

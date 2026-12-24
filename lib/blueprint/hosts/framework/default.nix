@@ -9,6 +9,7 @@ newHost {
   providerName = "Framework";
   type = "laptop";
   tags = [ "graphical" "mango" "noctalia" "ranet3" ];
+  age = [ "age1t62egug36u6mr2my6mm62thj3lcyxxwnjvcc97v69qs74r8uzp6sfeg0pl" ];
   meta = { city = "Grenoble"; region = "FR-ARA"; country = "FR"; continent = "Europe"; postal = "38000"; };
   interface = "wlp170s0";
   ipam = {

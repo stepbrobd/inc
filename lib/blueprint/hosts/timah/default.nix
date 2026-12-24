@@ -9,6 +9,7 @@ newHost (lib.fix (self: {
   providerName = "Misaka Network";
   type = "server";
   tags = [ "router" "ranet3" "prometheus" "loki" "csp" "ci" ];
+  age = [ "age1e466tkanyx0fa5pykvyqggsefnkefg5vp8jw3nmcxjljl5y4j45sm7zh2m" ];
   meta = { city = "Singapore"; region = "SG"; country = "SG"; continent = "Asia"; postal = "139963"; };
   interface = "enp3s0";
   ipv4 = "194.114.138.187";

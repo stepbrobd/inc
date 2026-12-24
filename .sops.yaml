@@ -1,213 +1,363 @@
-keys:
-  ysun: &ysun
-    - &framework age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844
-    - &macbook age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l
-    - &xps age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp
-
-  ci:
-    - &ci age1g7ze9fy5kuhl6pr2t05la7hs0j5qp2wv7zdqwrj8x6y8d6j94fnsxxya95
-
-  hosts: &hosts
-    - &baldy age1z9lj8dhfs84z9gngjgydn5zmyftnn58ns2llxckd2kpd6j7nd4nq0pgya5
-    - &bluebell age14a9flsktcu5w6sxgqak04h7l4t68hxe4dafawk2w8x89u4g4pf3sra002e
-    - &butte age1js9g9de2g2hqtzfhaepn9uff3n8f3m0xnkneyslsd28xs4pnmfxsuvthaj
-    - &cradle age13ezermywyfeu7c04nka0jm4vj6gqnhg7cqh0lg75k9r0zuqfhajse7zndt
-    - &faber age10r8mqwa6g8wz86ggk5thkekcsdga8vmuh6at02m76fdrudja3ddsqgmlvl
-    - &feldberg age1v84xzrqmq40fdlxjvc0a6w526jmllsfmarql0yhjlqgpdlcpvq8sezuft0
-    - &guadalupe age1aryy8pzkqz9f0vf7kzj66tqw02rwqw4sfr3nkryk50qsydvwdgqs4zdr72
-    - &highline age1qvcaxsqwqf4cs83pc646w22g4kq44xuvj2jvy2g3a67pjem2cazqn7x0tl
-    - &isere age176zkrrgc4p4r49lm7aeck633t3xlh90dqwzqayqe0evk68q7vy7saacjrv
-    - &kebnekaise age1rd7x9w6f0fet9c3qn4030rgalm77rtjgfa9hjame7wshzq3quspqgtfkpw
-    - &kongo age18np64w0h4adalpwxgdysppjy4hqd6adhrrmz7q2xekjyczzfes4qkj52uj
-    - &lagern age17q42dw293nnu5pdkargd09f090zlss9ee5wp78vwh54mez729yzqp9kfk6
-    - &lantau age1rlm9fps8u5yhpwg0xwa7cp5lengkuz0ws5n7j5szqcr4lhnzzflsazze4g
-    - &montmartre age1j96zq3g2u9hq9urmt74xm3zudsmc730t6l7j0a8fclfnhnx7zewsunhrkq
-    - &morasko age1e8lt7zwnd4gf56ew4awdreh8yftyy4c3vmz9nv6l8dsdvue5vshq08ncja
-    - &namsan age1xdv9wenaqszu3rw9kzcf3jafcp82g89k9ftw0e3xt8v4we3nj50q4fm37d
-    - &noches age1zsyu735fpj4dkcmhnajsgl2hlqt89ezmgjwm4ntltd8f2t26a5yqqwhpg4
-    - &rangitoto age1k4srr4uvgvxhjwq325j2pl4nnfu2en2cay47xka0xap5nw06y4pqwc0hhf
-    - &roraima age1a6ecdm7kqslt2xg52q6grdy8emqrlxz4mzgd707w5k238k9p8stsn5tttp
-    - &rysy age1224uy4x89k8qg5ml3wvfx9w707necz44g7kk83aytjgvenzwmphqd9ynsj
-    - &timah age1e466tkanyx0fa5pykvyqggsefnkefg5vp8jw3nmcxjljl5y4j45sm7zh2m
-    - &toompea age1ma866cuslrcgvtdjnnezy58smq66p2zsdduetm0deud2c4xxygts9vvm0k
-    - &watchung age1n82h979rchkwuqs7933uhzsn5dq9w2km6uw26ryd353hfh3a6c5qhxere2
-
-  wildcard: &wildcard
-    - *framework # ysun
-    - *macbook # ysun
-    - *xps # ysun
-
-    # hosts
-    - *baldy
-    - *bluebell
-    - *butte
-    - *cradle
-    - *faber
-    - *feldberg
-    - *guadalupe
-    - *highline
-    - *isere
-    - *kebnekaise
-    - *kongo
-    - *lagern
-    - *lantau
-    - *montmartre
-    - *morasko
-    - *namsan
-    - *noches
-    - *rangitoto
-    - *roraima
-    - *rysy
-    - *timah
-    - *toompea
-    - *watchung
-
-  # hosts carrying the backup tag
-  backup: &backup
-    - *framework # ysun
-    - *macbook # ysun
-    - *xps # ysun
-
-    - *baldy
-    - *isere
-    - *kebnekaise
-    - *rysy
-    - *watchung
-
-stores:
-  yaml:
-    indent: 2
-
-creation_rules:
-  # hosts/baldy (ysun + baldy)
-  - path_regex: hosts/baldy/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *baldy] }]
-  # hosts/bluebell (ysun + bluebell)
-  - path_regex: hosts/bluebell/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *bluebell] }]
-  # hosts/butte (ysun + butte)
-  - path_regex: hosts/butte/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *butte] }]
-  # hosts/cradle (ysun + cradle)
-  - path_regex: hosts/cradle/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *cradle] }]
-  # hosts/faber (ysun + faber)
-  - path_regex: hosts/faber/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *faber] }]
-  # hosts/feldberg (ysun + feldberg)
-  - path_regex: hosts/feldberg/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *feldberg] }]
-  # hosts/guadalupe (ysun + guadalupe)
-  - path_regex: hosts/guadalupe/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *guadalupe] }]
-  # hosts/highline (ysun + highline)
-  - path_regex: hosts/highline/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *highline] }]
-  # hosts/isere (ysun + isere)
-  - path_regex: hosts/isere/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *isere] }]
-  # hosts/kebnekaise (ysun + kebnekaise)
-  - path_regex: hosts/kebnekaise/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *kebnekaise] }]
-  # hosts/kongo (ysun + kongo)
-  - path_regex: hosts/kongo/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *kongo] }]
-  # hosts/lagern (ysun + lagern)
-  - path_regex: hosts/lagern/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *lagern] }]
-  # hosts/lantau (ysun + lantau)
-  - path_regex: hosts/lantau/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *lantau] }]
-  # hosts/montmartre (ysun + montmartre)
-  - path_regex: hosts/montmartre/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *montmartre] }]
-  # hosts/morasko (ysun + morasko)
-  - path_regex: hosts/morasko/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *morasko] }]
-  # hosts/namsan (ysun + namsan)
-  - path_regex: hosts/namsan/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *namsan] }]
-  # hosts/noches (ysun + noches)
-  - path_regex: hosts/noches/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *noches] }]
-  # hosts/rangitoto (ysun + rangitoto)
-  - path_regex: hosts/rangitoto/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *rangitoto] }]
-  # hosts/roraima (ysun + roraima)
-  - path_regex: hosts/roraima/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *roraima] }]
-  # hosts/rysy (ysun + rysy)
-  - path_regex: hosts/rysy/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *rysy] }]
-  # hosts/timah (ysun + timah)
-  - path_regex: hosts/timah/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *timah] }]
-  # hosts/toompea (ysun + toompea)
-  - path_regex: hosts/toompea/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *toompea] }]
-  # hosts/watchung (ysun + watchung)
-  - path_regex: hosts/watchung/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *watchung] }]
-
-  # terranix (ysun + ci)
-  - path_regex: lib/terranix/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *ci] }]
-
-  # services (ysun + hosts carrying the service's blueprint tag)
-  # moving a service: change its hosts here, then `sops updatekeys` and `sops rotate -i` its file
-  # modules/nixos/backup (ysun + backup: baldy isere kebnekaise rysy watchung)
-  - path_regex: modules/nixos/backup/secrets\.yaml$
-    key_groups: [{ age: *backup }]
-  # modules/nixos/grafana (ysun + grafana: rysy)
-  - path_regex: modules/nixos/grafana/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *rysy] }]
-  # modules/nixos/jitsi (ysun + jitsi: feldberg)
-  - path_regex: modules/nixos/jitsi/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *feldberg] }]
-  # modules/nixos/kanidm (ysun + kanidm: kebnekaise)
-  - path_regex: modules/nixos/kanidm/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *kebnekaise] }]
-  # modules/nixos/neogrok (ysun + neogrok: montmartre)
-  - path_regex: modules/nixos/neogrok/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *montmartre] }]
-  # modules/nixos/niks3 (ysun + niks3: baldy), the api token is also read by home-manager
-  - path_regex: modules/nixos/niks3/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *baldy] }]
-  # modules/nixos/paperless (ysun + paperless: isere)
-  - path_regex: modules/nixos/paperless/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *isere] }]
-  # modules/nixos/plausible (ysun + plausible: watchung)
-  - path_regex: modules/nixos/plausible/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *watchung] }]
-  # modules/nixos/stump (ysun + stump: kebnekaise)
-  - path_regex: modules/nixos/stump/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *kebnekaise] }]
-  # modules/nixos/vaultwarden (ysun + vaultwarden: isere)
-  - path_regex: modules/nixos/vaultwarden/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *isere] }]
-  # modules/common/nixbuild (ysun, no host carries the nixbuild tag)
-  - path_regex: modules/common/nixbuild/secrets\.yaml$
-    key_groups: [{ age: *ysun }]
-  # modules/common/nix-community (ysun, no host carries the nix-community tag)
-  - path_regex: modules/common/nix-community/secrets\.yaml$
-    key_groups: [{ age: *ysun }]
-
-  # home-manager (ysun)
-  - path_regex: modules/home/ysun/
-    key_groups: [{ age: *ysun }]
-
-  # pkgs/ysun (ysun + montmartre)
-  - path_regex: pkgs/ysun/secrets\.yaml$
-    key_groups: [{ age: [*framework, *macbook, *xps, *montmartre] }]
-
-  # shared (ysun + hosts)
-  - path_regex: pkgs/ranet3/trust\.enc$
-    key_groups: [{ age: *wildcard }]
-  - path_regex: pkgs/gravity/secrets\.yaml$
-    key_groups: [{ age: *wildcard }]
-  - path_regex: lib/secrets\.yaml$
-    key_groups: [{ age: *wildcard }]
-
-  # catchall (ysun)
-  - path_regex: .*
-    key_groups: [{ age: *ysun }]
+{
+  "creation_rules": [
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1z9lj8dhfs84z9gngjgydn5zmyftnn58ns2llxckd2kpd6j7nd4nq0pgya5",
+      ],
+      "path_regex": "^hosts/baldy/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age14a9flsktcu5w6sxgqak04h7l4t68hxe4dafawk2w8x89u4g4pf3sra002e",
+      ],
+      "path_regex": "^hosts/bluebell/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1js9g9de2g2hqtzfhaepn9uff3n8f3m0xnkneyslsd28xs4pnmfxsuvthaj",
+      ],
+      "path_regex": "^hosts/butte/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age13ezermywyfeu7c04nka0jm4vj6gqnhg7cqh0lg75k9r0zuqfhajse7zndt",
+      ],
+      "path_regex": "^hosts/cradle/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age10r8mqwa6g8wz86ggk5thkekcsdga8vmuh6at02m76fdrudja3ddsqgmlvl",
+      ],
+      "path_regex": "^hosts/faber/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1v84xzrqmq40fdlxjvc0a6w526jmllsfmarql0yhjlqgpdlcpvq8sezuft0",
+      ],
+      "path_regex": "^hosts/feldberg/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1aryy8pzkqz9f0vf7kzj66tqw02rwqw4sfr3nkryk50qsydvwdgqs4zdr72",
+      ],
+      "path_regex": "^hosts/guadalupe/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1qvcaxsqwqf4cs83pc646w22g4kq44xuvj2jvy2g3a67pjem2cazqn7x0tl",
+      ],
+      "path_regex": "^hosts/highline/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1rd7x9w6f0fet9c3qn4030rgalm77rtjgfa9hjame7wshzq3quspqgtfkpw",
+      ],
+      "path_regex": "^hosts/kebnekaise/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age18np64w0h4adalpwxgdysppjy4hqd6adhrrmz7q2xekjyczzfes4qkj52uj",
+      ],
+      "path_regex": "^hosts/kongo/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1rlm9fps8u5yhpwg0xwa7cp5lengkuz0ws5n7j5szqcr4lhnzzflsazze4g",
+      ],
+      "path_regex": "^hosts/lantau/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1j96zq3g2u9hq9urmt74xm3zudsmc730t6l7j0a8fclfnhnx7zewsunhrkq",
+      ],
+      "path_regex": "^hosts/montmartre/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1xdv9wenaqszu3rw9kzcf3jafcp82g89k9ftw0e3xt8v4we3nj50q4fm37d",
+      ],
+      "path_regex": "^hosts/namsan/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1k4srr4uvgvxhjwq325j2pl4nnfu2en2cay47xka0xap5nw06y4pqwc0hhf",
+      ],
+      "path_regex": "^hosts/rangitoto/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1a6ecdm7kqslt2xg52q6grdy8emqrlxz4mzgd707w5k238k9p8stsn5tttp",
+      ],
+      "path_regex": "^hosts/roraima/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1224uy4x89k8qg5ml3wvfx9w707necz44g7kk83aytjgvenzwmphqd9ynsj",
+      ],
+      "path_regex": "^hosts/rysy/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1e466tkanyx0fa5pykvyqggsefnkefg5vp8jw3nmcxjljl5y4j45sm7zh2m",
+      ],
+      "path_regex": "^hosts/timah/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1ma866cuslrcgvtdjnnezy58smq66p2zsdduetm0deud2c4xxygts9vvm0k",
+      ],
+      "path_regex": "^hosts/toompea/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1n82h979rchkwuqs7933uhzsn5dq9w2km6uw26ryd353hfh3a6c5qhxere2",
+      ],
+      "path_regex": "^hosts/watchung/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1z9lj8dhfs84z9gngjgydn5zmyftnn58ns2llxckd2kpd6j7nd4nq0pgya5",
+      ],
+      "path_regex": "^modules/nixos/niks3/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1z9lj8dhfs84z9gngjgydn5zmyftnn58ns2llxckd2kpd6j7nd4nq0pgya5",
+        "age176zkrrgc4p4r49lm7aeck633t3xlh90dqwzqayqe0evk68q7vy7saacjrv",
+        "age1rd7x9w6f0fet9c3qn4030rgalm77rtjgfa9hjame7wshzq3quspqgtfkpw",
+        "age1224uy4x89k8qg5ml3wvfx9w707necz44g7kk83aytjgvenzwmphqd9ynsj",
+        "age1n82h979rchkwuqs7933uhzsn5dq9w2km6uw26ryd353hfh3a6c5qhxere2",
+      ],
+      "path_regex": "^modules/nixos/backup/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1v84xzrqmq40fdlxjvc0a6w526jmllsfmarql0yhjlqgpdlcpvq8sezuft0",
+      ],
+      "path_regex": "^modules/nixos/jitsi/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age176zkrrgc4p4r49lm7aeck633t3xlh90dqwzqayqe0evk68q7vy7saacjrv",
+      ],
+      "path_regex": "^modules/nixos/vaultwarden/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age176zkrrgc4p4r49lm7aeck633t3xlh90dqwzqayqe0evk68q7vy7saacjrv",
+      ],
+      "path_regex": "^modules/nixos/paperless/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1rd7x9w6f0fet9c3qn4030rgalm77rtjgfa9hjame7wshzq3quspqgtfkpw",
+      ],
+      "path_regex": "^modules/nixos/kanidm/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1rd7x9w6f0fet9c3qn4030rgalm77rtjgfa9hjame7wshzq3quspqgtfkpw",
+      ],
+      "path_regex": "^modules/nixos/stump/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1j96zq3g2u9hq9urmt74xm3zudsmc730t6l7j0a8fclfnhnx7zewsunhrkq",
+      ],
+      "path_regex": "^modules/nixos/neogrok/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1224uy4x89k8qg5ml3wvfx9w707necz44g7kk83aytjgvenzwmphqd9ynsj",
+      ],
+      "path_regex": "^modules/nixos/grafana/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1n82h979rchkwuqs7933uhzsn5dq9w2km6uw26ryd353hfh3a6c5qhxere2",
+      ],
+      "path_regex": "^modules/nixos/plausible/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1j96zq3g2u9hq9urmt74xm3zudsmc730t6l7j0a8fclfnhnx7zewsunhrkq",
+      ],
+      "path_regex": "^pkgs/ysun/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1z9lj8dhfs84z9gngjgydn5zmyftnn58ns2llxckd2kpd6j7nd4nq0pgya5",
+        "age14a9flsktcu5w6sxgqak04h7l4t68hxe4dafawk2w8x89u4g4pf3sra002e",
+        "age1js9g9de2g2hqtzfhaepn9uff3n8f3m0xnkneyslsd28xs4pnmfxsuvthaj",
+        "age13ezermywyfeu7c04nka0jm4vj6gqnhg7cqh0lg75k9r0zuqfhajse7zndt",
+        "age10r8mqwa6g8wz86ggk5thkekcsdga8vmuh6at02m76fdrudja3ddsqgmlvl",
+        "age1v84xzrqmq40fdlxjvc0a6w526jmllsfmarql0yhjlqgpdlcpvq8sezuft0",
+        "age1t62egug36u6mr2my6mm62thj3lcyxxwnjvcc97v69qs74r8uzp6sfeg0pl",
+        "age1aryy8pzkqz9f0vf7kzj66tqw02rwqw4sfr3nkryk50qsydvwdgqs4zdr72",
+        "age1qvcaxsqwqf4cs83pc646w22g4kq44xuvj2jvy2g3a67pjem2cazqn7x0tl",
+        "age176zkrrgc4p4r49lm7aeck633t3xlh90dqwzqayqe0evk68q7vy7saacjrv",
+        "age1rd7x9w6f0fet9c3qn4030rgalm77rtjgfa9hjame7wshzq3quspqgtfkpw",
+        "age18np64w0h4adalpwxgdysppjy4hqd6adhrrmz7q2xekjyczzfes4qkj52uj",
+        "age17q42dw293nnu5pdkargd09f090zlss9ee5wp78vwh54mez729yzqp9kfk6",
+        "age1rlm9fps8u5yhpwg0xwa7cp5lengkuz0ws5n7j5szqcr4lhnzzflsazze4g",
+        "age1hap7a5dph844sud5j4sg9t4d9g04sranzuu7ecdwtjfdr0ds9dvs5zk6l4",
+        "age1j96zq3g2u9hq9urmt74xm3zudsmc730t6l7j0a8fclfnhnx7zewsunhrkq",
+        "age1e8lt7zwnd4gf56ew4awdreh8yftyy4c3vmz9nv6l8dsdvue5vshq08ncja",
+        "age1xdv9wenaqszu3rw9kzcf3jafcp82g89k9ftw0e3xt8v4we3nj50q4fm37d",
+        "age1k4srr4uvgvxhjwq325j2pl4nnfu2en2cay47xka0xap5nw06y4pqwc0hhf",
+        "age1a6ecdm7kqslt2xg52q6grdy8emqrlxz4mzgd707w5k238k9p8stsn5tttp",
+        "age1224uy4x89k8qg5ml3wvfx9w707necz44g7kk83aytjgvenzwmphqd9ynsj",
+        "age1e466tkanyx0fa5pykvyqggsefnkefg5vp8jw3nmcxjljl5y4j45sm7zh2m",
+        "age1ma866cuslrcgvtdjnnezy58smq66p2zsdduetm0deud2c4xxygts9vvm0k",
+        "age1n82h979rchkwuqs7933uhzsn5dq9w2km6uw26ryd353hfh3a6c5qhxere2",
+        "age1g8jzn5enfn892aqqgnk4kknyzte98543v2fc0y8qaw2sp778y3rs574cm0",
+      ],
+      "path_regex": "^pkgs/ranet3/trust\\.enc$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1z9lj8dhfs84z9gngjgydn5zmyftnn58ns2llxckd2kpd6j7nd4nq0pgya5",
+        "age14a9flsktcu5w6sxgqak04h7l4t68hxe4dafawk2w8x89u4g4pf3sra002e",
+        "age1js9g9de2g2hqtzfhaepn9uff3n8f3m0xnkneyslsd28xs4pnmfxsuvthaj",
+        "age13ezermywyfeu7c04nka0jm4vj6gqnhg7cqh0lg75k9r0zuqfhajse7zndt",
+        "age10r8mqwa6g8wz86ggk5thkekcsdga8vmuh6at02m76fdrudja3ddsqgmlvl",
+        "age1v84xzrqmq40fdlxjvc0a6w526jmllsfmarql0yhjlqgpdlcpvq8sezuft0",
+        "age1t62egug36u6mr2my6mm62thj3lcyxxwnjvcc97v69qs74r8uzp6sfeg0pl",
+        "age1aryy8pzkqz9f0vf7kzj66tqw02rwqw4sfr3nkryk50qsydvwdgqs4zdr72",
+        "age1qvcaxsqwqf4cs83pc646w22g4kq44xuvj2jvy2g3a67pjem2cazqn7x0tl",
+        "age176zkrrgc4p4r49lm7aeck633t3xlh90dqwzqayqe0evk68q7vy7saacjrv",
+        "age1rd7x9w6f0fet9c3qn4030rgalm77rtjgfa9hjame7wshzq3quspqgtfkpw",
+        "age18np64w0h4adalpwxgdysppjy4hqd6adhrrmz7q2xekjyczzfes4qkj52uj",
+        "age17q42dw293nnu5pdkargd09f090zlss9ee5wp78vwh54mez729yzqp9kfk6",
+        "age1rlm9fps8u5yhpwg0xwa7cp5lengkuz0ws5n7j5szqcr4lhnzzflsazze4g",
+        "age1hap7a5dph844sud5j4sg9t4d9g04sranzuu7ecdwtjfdr0ds9dvs5zk6l4",
+        "age1j96zq3g2u9hq9urmt74xm3zudsmc730t6l7j0a8fclfnhnx7zewsunhrkq",
+        "age1e8lt7zwnd4gf56ew4awdreh8yftyy4c3vmz9nv6l8dsdvue5vshq08ncja",
+        "age1xdv9wenaqszu3rw9kzcf3jafcp82g89k9ftw0e3xt8v4we3nj50q4fm37d",
+        "age1zsyu735fpj4dkcmhnajsgl2hlqt89ezmgjwm4ntltd8f2t26a5yqqwhpg4",
+        "age1k4srr4uvgvxhjwq325j2pl4nnfu2en2cay47xka0xap5nw06y4pqwc0hhf",
+        "age1a6ecdm7kqslt2xg52q6grdy8emqrlxz4mzgd707w5k238k9p8stsn5tttp",
+        "age1224uy4x89k8qg5ml3wvfx9w707necz44g7kk83aytjgvenzwmphqd9ynsj",
+        "age1e466tkanyx0fa5pykvyqggsefnkefg5vp8jw3nmcxjljl5y4j45sm7zh2m",
+        "age1ma866cuslrcgvtdjnnezy58smq66p2zsdduetm0deud2c4xxygts9vvm0k",
+        "age1n82h979rchkwuqs7933uhzsn5dq9w2km6uw26ryd353hfh3a6c5qhxere2",
+        "age1g8jzn5enfn892aqqgnk4kknyzte98543v2fc0y8qaw2sp778y3rs574cm0",
+      ],
+      "path_regex": "^lib/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+        "age1g7ze9fy5kuhl6pr2t05la7hs0j5qp2wv7zdqwrj8x6y8d6j94fnsxxya95",
+      ],
+      "path_regex": "^lib/terranix/secrets\\.yaml$",
+    },
+    {
+      "age": [
+        "age102w4y6gsntvw93n590agqdg9v3tt8rs0x2kpunvu39jh6lyvdpeq7ct844",
+        "age1cfd003wlk8w2hhtlwflyuc6lzwsswc48kpl9cafrg4kc5jp3u5rqckcf5l",
+        "age13gw6zx7lnjwed6eml0u23xr3j239ftysdxv3afpq5gycnsvfwvaq28wnxp",
+      ],
+      "path_regex": ".*",
+    },
+  ],
+  "stores": { "yaml": { "indent": 2 } },
+}

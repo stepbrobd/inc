@@ -9,6 +9,7 @@ newHost (lib.fix (self: {
   providerName = "Virtua";
   type = "server";
   tags = [ "router" "ranet3" "prometheus" "loki" "csp" "ci" ];
+  age = [ "age1js9g9de2g2hqtzfhaepn9uff3n8f3m0xnkneyslsd28xs4pnmfxsuvthaj" ];
   meta = { city = "Paris"; region = "FR-IDF"; country = "FR"; continent = "Europe"; postal = "75000"; };
   interface = "eth0";
   ipv4 = "185.234.100.120";

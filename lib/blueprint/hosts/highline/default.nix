@@ -9,6 +9,7 @@ newHost (lib.fix (self: {
   providerName = "Neptune Networks";
   type = "server";
   tags = [ "router" "ranet3" "prometheus" "loki" "csp" "ci" ];
+  age = [ "age1qvcaxsqwqf4cs83pc646w22g4kq44xuvj2jvy2g3a67pjem2cazqn7x0tl" ];
   meta = { city = "New York City"; region = "US-NY"; country = "US"; continent = "North America"; postal = "10001"; };
   interface = "ens3";
   ipv4 = "172.82.22.183";

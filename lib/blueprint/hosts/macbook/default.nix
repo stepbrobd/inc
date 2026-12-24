@@ -9,6 +9,7 @@ newHost {
   providerName = "Apple";
   type = "laptop";
   tags = [ "ranet3" ];
+  age = [ "age1hap7a5dph844sud5j4sg9t4d9g04sranzuu7ecdwtjfdr0ds9dvs5zk6l4" ];
   meta = { city = "Grenoble"; region = "FR-ARA"; country = "FR"; continent = "Europe"; postal = "38000"; };
   ipam = {
     ipv4 = "23.161.104.119";

@@ -9,6 +9,7 @@ newHost (lib.fix (self: {
   providerName = "AWS";
   type = "server";
   tags = [ "routee" "ranet3" "prometheus" "loki" "ci" ];
+  age = [ "age17q42dw293nnu5pdkargd09f090zlss9ee5wp78vwh54mez729yzqp9kfk6" ];
   meta = { city = "Zurich"; region = "CH-ZH"; country = "CH"; continent = "Europe"; postal = "8001"; };
   interface = "ens5";
   ipv4 = "16.62.113.214";

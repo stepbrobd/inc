@@ -9,6 +9,7 @@ newHost (lib.fix (self: {
   providerName = "MoeDove";
   type = "server";
   tags = [ "router" "ranet3" "prometheus" "loki" "csp" "ci" ];
+  age = [ "age1k4srr4uvgvxhjwq325j2pl4nnfu2en2cay47xka0xap5nw06y4pqwc0hhf" ];
   meta = { city = "Auckland"; region = "NZ-AUK"; country = "NZ"; continent = "Oceania"; postal = "1010"; };
   interface = "ens3";
   ipv4 = "23.152.44.55";

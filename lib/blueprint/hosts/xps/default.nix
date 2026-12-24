@@ -9,6 +9,7 @@ newHost {
   providerName = "Dell";
   type = "laptop";
   tags = [ "graphical" "mango" "noctalia" "ranet3" "mcp" ];
+  age = [ "age1g8jzn5enfn892aqqgnk4kknyzte98543v2fc0y8qaw2sp778y3rs574cm0" ];
   meta = { city = "Grenoble"; region = "FR-ARA"; country = "FR"; continent = "Europe"; postal = "38000"; };
   ipam = {
     ipv4 = "23.161.104.118";

@@ -10,7 +10,9 @@ let
     , profilePicture ? null
     , wallpapersDir ? null
     , keys ? [ ] # e.g. [ "ssh-ed25519 ..." ]
+    , age ? [ ] # e.g. [ "age1..." ] user sops recipients
     }: {
+      inherit age;
       name = userName;
       description = fullName;
       openssh.authorizedKeys.keys = keys;
@@ -35,7 +37,9 @@ let
     , ipam ? { }
     , ranet ? { }
     , services ? { }
+    , age ? [ ] # e.g. [ "age1..." ] machine sops recipients
     }: {
+      inherit age;
       inherit platform os provider providerName type; # metadata
       inherit hostName name domain interface ipv4 ipv6 ipam ranet meta; # networking
       inherit services;
@@ -46,6 +50,9 @@ in
 {
   # check the yubikeys
   ssh.ca = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINVmkIESgegjH4mEwir2mWxZelyAM1wZcbqsn4xGN6l7";
+
+  # sops recipient for terranix (see modules/nixos/ci.nix)
+  age.ci = "age1g7ze9fy5kuhl6pr2t05la7hs0j5qp2wv7zdqwrj8x6y8d6j94fnsxxya95";
 
   # provider interface ip addr @ <hostname>.if.ysun.co
   provider.domain = "if.ysun.co";

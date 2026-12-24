@@ -9,6 +9,7 @@ newHost (lib.fix (self: {
   providerName = "Vultr";
   type = "server";
   tags = [ "router" "ranet3" "prometheus" "loki" "csp" "ci" ];
+  age = [ "age1xdv9wenaqszu3rw9kzcf3jafcp82g89k9ftw0e3xt8v4we3nj50q4fm37d" ];
   meta = { city = "Seoul"; region = "KR-11"; country = "KR"; continent = "Asia"; postal = "04524"; };
   interface = "enp1s0";
   ipv4 = "158.247.222.209";
