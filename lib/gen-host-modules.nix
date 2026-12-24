@@ -21,6 +21,7 @@ in
   # { nixpkgs = { inherit (inputs.self.autopilot.nixpkgs) overlays; }; }
   inputs.sops."${os}Modules".sops
   { sops.defaultSopsFile = ./secrets.yaml; }
+  { sops.age.keyFile = mkDefault "/var/lib/sops-nix/key.txt"; }
   { nixpkgs.hostPlatform = mkDefault platform; }
 ] ++ (genUserModules {
   inherit inputs os specialArgs users;

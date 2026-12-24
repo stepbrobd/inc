@@ -52,6 +52,7 @@ in
   ssh.ca = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINVmkIESgegjH4mEwir2mWxZelyAM1wZcbqsn4xGN6l7";
 
   # sops recipient for terranix (see modules/nixos/ci.nix)
+  # TODO: replace with pq key
   age.ci = "age1g7ze9fy5kuhl6pr2t05la7hs0j5qp2wv7zdqwrj8x6y8d6j94fnsxxya95";
 
   # provider interface ip addr @ <hostname>.if.ysun.co
