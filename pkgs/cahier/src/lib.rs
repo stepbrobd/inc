@@ -7,5 +7,6 @@ pub mod exit;
 pub mod fmt;
 pub mod git;
 pub mod index;
+pub mod message;
 pub mod problem;
 pub mod snapshot;

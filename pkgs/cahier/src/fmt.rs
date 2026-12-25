@@ -147,8 +147,8 @@ fn verdict(body: &str, first: &str, second: &str) -> Option<Refusal> {
     }
 }
 
-/// The events of `markdown` as GFM with tables, footnotes, strikethrough and task lists reads it, without what
-/// formatting may change
+/// The events of `markdown` as GFM with tables, footnotes, strikethrough, task lists and alerts reads it, without
+/// what formatting may change
 ///
 /// Outside code blocks a soft break is a space, adjacent text is one text and a run of spaces, tabs and line breaks
 /// in it is one space. A code span that wraps onto further lines is read from its source as CommonMark reads it, see
@@ -159,7 +159,8 @@ fn structure(markdown: &str) -> Vec<Event<'_>> {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS;
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_GFM;
     let mut out = Vec::new();
     let mut text = String::new();
     let mut code = false;
@@ -403,6 +404,14 @@ mod tests {
     #[test]
     fn refuses_to_drop_the_space_before_a_footnote_reference() {
         assert_eq!(refused("`x` [^1]\n\n[^1]: note\n"), Refusal::Structure);
+    }
+
+    #[test]
+    fn refuses_to_break_a_lowercase_alert() {
+        // the formatter joins the marker of a lowercase alert with its text, which GFM then reads as a plain quote
+        assert_eq!(refused("> [!note]\n> text\n"), Refusal::Structure);
+        let upper = "> [!NOTE]\n> text\n";
+        assert_eq!(formatted(upper), upper);
     }
 
     #[test]

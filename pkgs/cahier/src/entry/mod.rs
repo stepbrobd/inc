@@ -90,24 +90,26 @@ pub fn metadata(path: &str, text: &str, cfg: &Config) -> Option<(Entry, usize)> 
     Some((entry, body))
 }
 
-// UTF-16 order differs from byte order only between U+E000..U+FFFF and the supplementary planes
-fn sort_paths(paths: &mut [&str]) {
+/// Sorts by UTF-16 code units, which differs from byte order only between U+E000..U+FFFF and the supplementary planes
+pub(crate) fn sort_paths(paths: &mut [&str]) {
     paths.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
 }
 
 /// The characters of [`is_space`] as the inside of a regex class
 const SPACE_CLASS: &str = r"\t\n\x0B\x0C\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
 
-/// Whitespace of the entry rules, Unicode White_Space without U+0085 and with U+FEFF
-fn is_space(c: char) -> bool {
+/// Whitespace of the entry and message rules, Unicode White_Space without U+0085 and with U+FEFF
+pub(crate) fn is_space(c: char) -> bool {
     c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
 }
 
-fn trim(s: &str) -> &str {
+/// `s` without [`is_space`] at either end
+pub(crate) fn trim(s: &str) -> &str {
     s.trim_matches(is_space)
 }
 
-fn trim_end(s: &str) -> &str {
+/// `s` without [`is_space`] at the end
+pub(crate) fn trim_end(s: &str) -> &str {
     s.trim_end_matches(is_space)
 }
 
