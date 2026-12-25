@@ -9,8 +9,16 @@
     clock24 = true;
     terminal = "tmux-256color";
 
+    sensibleOnTop = false;
     plugins = with pkgs.tmuxPlugins; [
-      nord
+      {
+        plugin = nord;
+        extraConfig = ''
+          NORD_TMUX_STATUS_DATE_FORMAT=%Y-%m-%d
+          NORD_TMUX_STATUS_TIME_FORMAT=%H:%M
+          source-file ${nord}/share/tmux-plugins/nord/src/nord-status-content.conf
+        '';
+      }
       continuum
       {
         plugin = resurrect;
@@ -19,7 +27,6 @@
         '';
       }
     ];
-    sensibleOnTop = false;
 
     extraConfig = ''
       # tmux-sensible
@@ -39,6 +46,7 @@
 
       set -g status on
       set -g status-position top
+      set -g status-left-length 40 # rex session names are long
 
       set -g extended-keys on
       set -g extended-keys-format csi-u
