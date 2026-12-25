@@ -119,6 +119,8 @@
     ranet3.inputs.parts.follows = "parts";
     ranet3.inputs.utils.follows = "utils";
     ranet3.inputs.gomod2nix.follows = "gomod2nix";
+    rex.url = "https://pkgs.superlogical.com/rex/nix/preview.tar.gz";
+    rex.inputs.nixpkgs.follows = "nixpkgs";
     rfm.url = "github:stepbrobd/rfm";
     rfm.inputs.nixpkgs.follows = "nixpkgs";
     rfm.inputs.parts.follows = "parts";
