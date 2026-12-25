@@ -1,6 +1,8 @@
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use cahier::cli::{Cli, Command};
+use cahier::commands;
 use cahier::config::{self, Config};
 use cahier::exit::Exit;
 use clap::Parser;
@@ -8,16 +10,16 @@ use clap::Parser;
 fn main() -> ExitCode {
     // clap exits with 2 on a usage error and with 0 after printing help
     let cli = Cli::parse();
-    let _config = match load_config(&cli) {
-        Ok(config) => config,
+    let (root, config) = match load_config(&cli) {
+        Ok(loaded) => loaded,
         Err(err) => {
             eprintln!("{err:#}");
             return Exit::Usage.into();
         }
     };
-    let exit = match cli.command {
-        Command::Check(_)
-        | Command::Fmt(_)
+    let result = match &cli.command {
+        Command::Check(args) => commands::check::run(&root, &config, cli.json, args),
+        Command::Fmt(_)
         | Command::Index(_)
         | Command::Commit(_)
         | Command::Log(_)
@@ -29,14 +31,22 @@ fn main() -> ExitCode {
         | Command::Tags(_)
         | Command::Sync(_)
         | Command::Status
-        | Command::Eval(_) => not_implemented(),
+        | Command::Eval(_) => Ok(not_implemented()),
     };
-    exit.into()
+    // an error is a check that could not run, which fails like a failed one
+    match result {
+        Ok(exit) => exit.into(),
+        Err(err) => {
+            eprintln!("{err:#}");
+            Exit::Failed.into()
+        }
+    }
 }
 
-fn load_config(cli: &Cli) -> anyhow::Result<Config> {
+fn load_config(cli: &Cli) -> anyhow::Result<(PathBuf, Config)> {
     let root = config::root(cli.root.as_deref())?;
-    Config::load(&root)
+    let config = Config::load(&root)?;
+    Ok((root, config))
 }
 
 fn not_implemented() -> Exit {

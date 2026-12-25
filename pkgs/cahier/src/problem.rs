@@ -1,7 +1,10 @@
 use std::fmt;
 
+use serde::Serialize;
+
 /// How much a problem counts
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Level {
     /// Fails the check
     Error,

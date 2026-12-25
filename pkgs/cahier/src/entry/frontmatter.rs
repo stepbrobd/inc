@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 use anyhow::bail;
 use regex::Regex;
 
+use super::{trim, trim_end};
 use crate::problem::{Level, Problem};
 
 /// Text, or `None` for `null` and `~`
@@ -24,6 +25,14 @@ pub struct Frontmatter {
 }
 
 impl Frontmatter {
+    /// The value of `key`, when the block has it
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.fields
+            .iter()
+            .find(|(seen, _)| seen == key)
+            .map(|(_, value)| value)
+    }
+
     // a later value of a key replaces the earlier one in its place
     fn set(&mut self, key: &str, value: Value) {
         match self.fields.iter_mut().find(|(seen, _)| seen == key) {
@@ -43,7 +52,7 @@ const FLAGGED_FIRST: [char; 15] = [
     '[', ']', '{', '}', '*', '&', '!', '%', '@', '`', '#', '|', '>', '\'', '"',
 ];
 
-// the line terminators, which `.` of a JavaScript pattern does not match
+// the line breaks, which a value never holds and which end a key line
 const LINE_BREAKS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
 
 static KEY_LINE: LazyLock<Regex> = LazyLock::new(|| {
@@ -58,8 +67,9 @@ static ITEM: LazyLock<Regex> =
 /// Reads `key: value`, `key: [a, b]`, possibly spread over several lines, and `key:` followed by `  - item` lines,
 /// with values plain, in double quotes with `\"` for a quote or in single quotes with `''` for one. Every problem
 /// goes to `problems`, and the frontmatter is still read past it, except when the opening or closing fence is missing,
-/// which returns `None`. A key given twice keeps the place of the first and the value of the second. Lines are
-/// trimmed of the whitespace of JavaScript's `trim`, while indentation and the space after a colon are only spaces and tabs.
+/// which returns `None`. A key given twice keeps the place of the first and the value of the second. Trimming removes
+/// Unicode White_Space other than U+0085, and U+FEFF. It applies to values, and a line that trims to nothing is blank,
+/// while indentation and the space after a colon are only spaces and tabs, and a key line holds no line break.
 pub fn parse(
     path: &str,
     lines: &[&str],
@@ -82,7 +92,7 @@ pub fn parse(
     let mut i = 1;
     while i < end {
         let line = lines[i];
-        if js_trim(line).is_empty() {
+        if trim(line).is_empty() {
             i += 1;
             continue;
         }
@@ -95,7 +105,7 @@ pub fn parse(
             continue;
         };
         let key = &caps[1];
-        let rest = js_trim(caps.get(2).map_or("", |value| value.as_str()));
+        let rest = trim(caps.get(2).map_or("", |value| value.as_str()));
         if fm.fields.iter().any(|(seen, _)| seen == key) {
             problems.push(problem(path, format!("duplicate key {key}")));
         }
@@ -118,24 +128,20 @@ pub fn parse(
         if rest.starts_with('[') {
             // a formatter may spread a long flow list over several lines
             let mut flow = rest.to_owned();
-            while !js_trim_end(&flow).ends_with(']') && i + 1 < end {
+            while !trim_end(&flow).ends_with(']') && i + 1 < end {
                 i += 1;
                 flow.push(' ');
-                flow.push_str(js_trim(lines[i]));
+                flow.push_str(trim(lines[i]));
             }
-            if !js_trim_end(&flow).ends_with(']') {
+            if !trim_end(&flow).ends_with(']') {
                 problems.push(problem(path, format!("unterminated list for {key}")));
             }
-            let body = js_trim(&flow);
+            let body = trim(&flow);
             // the opening bracket is one byte, and an unterminated list keeps everything after it
-            let inner = js_trim(body[1..].strip_suffix(']').unwrap_or(&body[1..]));
+            let inner = trim(body[1..].strip_suffix(']').unwrap_or(&body[1..]));
             let mut items = Vec::new();
             // split before unquoting, which keeps commas out of every item
-            for item in inner
-                .split(',')
-                .map(js_trim)
-                .filter(|item| !item.is_empty())
-            {
+            for item in inner.split(',').map(trim).filter(|item| !item.is_empty()) {
                 items.push(scalar(item, path, problems));
             }
             fm.set(key, Value::List(items));
@@ -150,9 +156,11 @@ pub fn parse(
 /// Writes `fm` between `---` fences, every line ending in a newline, as text [`parse`] reads back as `fm` without a problem
 ///
 /// `tags` becomes a flow list unless one of its items holds a comma, any other list a block list, and an empty list
-/// `[]`. A value goes in quotes when it would otherwise read back changed or with a problem, in double quotes unless it
-/// holds a backslash, which YAML would read as an escape there, and in single quotes then. Fails on a key outside
-/// `[a-z_]+`, a key given twice and a value with a line break, none of which `parse` can read back.
+/// `[]`. A value goes in quotes when `parse` would read it back changed or with a problem, and when another YAML reader
+/// would take it for structure: a leading `-` or `?` followed by a space, a tab or nothing, a leading `,`, and a
+/// bracket or a brace anywhere in an item of the flow list. The quotes are double unless the value holds a backslash,
+/// which YAML would read as an escape there, and single then. Fails on a key outside `[a-z_]+`, a key given twice and
+/// a value with a line break, none of which `parse` can read back.
 pub fn render(fm: &Frontmatter) -> anyhow::Result<String> {
     let mut out = format!("{FENCE}\n");
     for (at, (key, value)) in fm.fields.iter().enumerate() {
@@ -198,7 +206,7 @@ fn problem(path: &str, msg: String) -> Problem {
 }
 
 fn scalar(raw: &str, path: &str, problems: &mut Vec<Problem>) -> Scalar {
-    let s = js_trim(raw);
+    let s = trim(raw);
     if s == "null" || s == "~" {
         return None;
     }
@@ -220,7 +228,17 @@ fn flagged(s: &str) -> bool {
     s.starts_with(FLAGGED_FIRST) || s.contains(": ") || s.contains(" #") || s.ends_with(':')
 }
 
-// one value as `render` writes it, quoted when `parse` would otherwise change or flag it
+// a plain value that starts with a sequence entry, a mapping key or a flow separator for a YAML reader
+fn indicator(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some('-' | '?') => matches!(chars.next(), None | Some(' ' | '\t')),
+        Some(',') => true,
+        _ => false,
+    }
+}
+
+// one value as `render` writes it, quoted when `parse` would otherwise change or flag it or a YAML reader misread it
 fn written(key: &str, value: &Scalar, flow: bool) -> anyhow::Result<String> {
     let Some(text) = value else {
         return Ok("null".to_owned());
@@ -231,11 +249,12 @@ fn written(key: &str, value: &Scalar, flow: bool) -> anyhow::Result<String> {
     let quote = text.is_empty()
         || text == "null"
         || text == "~"
-        || js_trim(text) != text
+        || trim(text) != text
         || text.starts_with(['"', '\''])
         || text.ends_with(['"', '\''])
         || flagged(text)
-        || (flow && text.contains(['[', ']']));
+        || indicator(text)
+        || (flow && text.contains(['[', ']', '{', '}']));
     Ok(if !quote {
         text.clone()
     } else if text.contains('\\') {
@@ -243,19 +262,6 @@ fn written(key: &str, value: &Scalar, flow: bool) -> anyhow::Result<String> {
     } else {
         format!("\"{}\"", text.replace('"', "\\\""))
     })
-}
-
-// the whitespace of JavaScript's `trim`, which has U+FEFF and lacks U+0085 next to Rust's
-fn js_space(c: char) -> bool {
-    c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
-}
-
-fn js_trim(s: &str) -> &str {
-    s.trim_matches(js_space)
-}
-
-fn js_trim_end(s: &str) -> &str {
-    s.trim_end_matches(js_space)
 }
 
 #[cfg(test)]
@@ -568,7 +574,7 @@ mod tests {
     }
 
     #[test]
-    fn whitespace_follows_javascript() {
+    fn trims_unicode_space_and_bom_but_not_nel() {
         let (out, problems) = parsed(concat!(
             "---\n",
             "title: \u{feff}x\u{3000}\n",
@@ -700,6 +706,50 @@ mod tests {
     }
 
     #[test]
+    fn render_quotes_yaml_indicators() {
+        let cases = [
+            ("- x", "\"- x\""),
+            ("-\tx", "\"-\tx\""),
+            ("-", "\"-\""),
+            ("? x", "\"? x\""),
+            ("?", "\"?\""),
+            (",x", "\",x\""),
+            (", x", "\", x\""),
+            // plain, since a reader takes them as text
+            ("-x", "-x"),
+            ("?x", "?x"),
+            ("x -", "x -"),
+            ("a{b}", "a{b}"),
+        ];
+        for (value, written) in cases {
+            let rendered = render(&fm(vec![("summary", scalar(value))])).unwrap();
+            assert_eq!(
+                rendered,
+                format!("---\nsummary: {written}\n---\n"),
+                "{value:?}"
+            );
+            let rendered = render(&fm(vec![("authors", list(&[Some(value)]))])).unwrap();
+            assert_eq!(
+                rendered,
+                format!("---\nauthors:\n  - {written}\n---\n"),
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn render_quotes_braces_in_a_flow_list() {
+        let fm = fm(vec![(
+            "tags",
+            list(&[Some("a{b"), Some("c}"), Some("d"), Some("- e")]),
+        )]);
+        assert_eq!(
+            render(&fm).unwrap(),
+            "---\ntags: [\"a{b\", \"c}\", d, \"- e\"]\n---\n"
+        );
+    }
+
+    #[test]
     fn render_writes_tags_with_a_comma_as_block_list() {
         let fm = fm(vec![("tags", list(&[Some("a, b"), Some("c")]))]);
         assert_eq!(render(&fm).unwrap(), "---\ntags:\n  - a, b\n  - c\n---\n");
@@ -771,7 +821,7 @@ mod tests {
     // printable text without line breaks, weighted towards the characters the parser treats specially
     fn any_text() -> BoxedStrategy<String> {
         let special = prop::sample::select(vec![
-            ' ', '\t', '"', '\'', ',', '[', ']', '{', '}', ':', '#', '\\', '~', '-', '|', '`',
+            ' ', '\t', '"', '\'', ',', '[', ']', '{', '}', ':', '#', '\\', '~', '-', '?', '|', '`',
             '\u{a0}', '\u{85}', '\u{feff}', '\u{3000}',
         ]);
         let printable = any::<char>().prop_filter("printable", |c| {

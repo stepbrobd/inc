@@ -374,7 +374,7 @@ fn wait_until(
 // kills every process of the call's group and reaps git on every path where git can be killed
 fn stop_group(child: &mut Child, args: &[&str]) -> anyhow::Result<()> {
     if let Err(err) = signal_group(child) {
-        // git may still run, and the error returns only once git is killed and reaped, unless the kill fails too
+        // git may still run, so the error returns once git is killed and reaped, or with git unreaped when the kill or the wait fails
         child
             .kill()
             .with_context(|| format!("Cannot kill {} after {err:#}", command(args)))?;
