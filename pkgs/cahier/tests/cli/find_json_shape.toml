@@ -1,0 +1,12 @@
+bin.name = "cahier"
+args = ["find", "--root", ".", "scheduler", "--json"]
+fs.base = "../fixtures/search"
+fs.sandbox = true
+env.inherit = false
+env.add.HOME = "."
+status.code = 0
+stdout = """
+{"hits":[{"path":"ideas/gamma/readme.md","title":"Gamma","kind":"status","status":"active","updated":"2026-01-09","entry_bytes":208,"sections":[{"id":"gamma","heading_path":"Gamma","line":15,"snippet":"A sketch of a scheduler. Nobody works on it.","more":"cahier read ideas/gamma/readme.md#gamma"}]}],"total_entries":1,"entry_sections":null,"ranked_sections":1,"matching_sections":1,"hidden_entries":0,"only_hidden":[],"expanded":[],"suggestions":[],"next_offset":null}
+"""
+stderr = """
+"""

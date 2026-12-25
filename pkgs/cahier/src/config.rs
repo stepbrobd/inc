@@ -127,6 +127,8 @@ pub struct SyncCfg {
 #[serde(deny_unknown_fields)]
 pub struct SearchCfg {
     pub boost: Boost,
+    /// What each matched word adds to the score of a section besides its best field
+    pub word_score: f32,
     pub entries_per_page: usize,
     pub sections_per_entry: usize,
     pub max_bytes: usize,
@@ -312,7 +314,7 @@ mod tests {
     fn loads_fixture_config() {
         let cfg = Config::load(&fixture_root()).unwrap();
         assert_eq!(cfg.search.entries_per_page, 8);
-        assert_eq!(cfg.search.boost.title, 4.0);
+        assert_eq!(cfg.search.boost.title, 2.0);
         assert_eq!(cfg.schema.kinds.len(), 12);
         assert_eq!(cfg.schema.statuses.len(), 6);
         assert_eq!(cfg.schema.fields.len(), 8);

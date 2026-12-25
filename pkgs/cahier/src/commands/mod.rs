@@ -3,6 +3,7 @@
 pub mod check;
 pub mod commit;
 pub mod context;
+pub mod find;
 pub mod fmt;
 pub mod index;
 pub mod list;

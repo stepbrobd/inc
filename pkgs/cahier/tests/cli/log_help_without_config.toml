@@ -15,7 +15,7 @@ Options:
       --all          Check every commit of the branch
       --deep         Also run check on the tree of each commit
       --root <PATH>  Root of the wiki checkout, else $CAHIER_ROOT, else $HOME/Projects/cahier
-      --json         Print JSON
+      --json         Print JSON, which has no byte limit
   -h, --help         Print help
 """
 stderr = ""

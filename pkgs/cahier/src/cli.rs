@@ -10,7 +10,7 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "PATH", display_order = 100)]
     pub root: Option<PathBuf>,
 
-    /// Print JSON
+    /// Print JSON, which has no byte limit
     #[arg(long, global = true, display_order = 101)]
     pub json: bool,
 
@@ -140,9 +140,17 @@ pub struct FindArgs {
     #[arg(long)]
     pub status: Option<String>,
 
-    /// Entries to skip, to continue a cut result
+    /// Only this entry or the entries below this directory
+    #[arg(long = "in", value_name = "PATH")]
+    pub within: Option<PathBuf>,
+
+    /// Entries to skip, or sections with --in ENTRY, to continue a cut result
     #[arg(long, default_value_t = 0)]
     pub offset: usize,
+
+    // carried over from rg, the search never minds case
+    #[arg(short, hide = true)]
+    pub ignore_case: bool,
 }
 
 #[derive(Debug, Args)]

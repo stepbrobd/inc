@@ -23,11 +23,12 @@ fn main() -> ExitCode {
         Command::Index(args) => commands::index::run(&root, &config, cli.json, args),
         Command::Commit(args) => commands::commit::run(&root, &config, cli.json, args),
         Command::Log(args) => commands::log::run(&root, &config, cli.json, args),
+        Command::Find(args) => commands::find::run(&root, &config, cli.json, args),
         Command::Context(args) => commands::context::run(&root, &config, cli.json, args),
         Command::List(args) => commands::list::run(&root, &config, cli.json, args),
         Command::Tags(args) => commands::tags::run(&root, &config, cli.json, args),
         Command::Read(args) => commands::read::run(&root, &config, cli.json, args),
-        Command::Find(_) | Command::Sync(_) | Command::Status => Ok(not_implemented()),
+        Command::Sync(_) | Command::Status => Ok(not_implemented()),
     };
     // an error is a check that could not run, which fails like a failed one
     match result {

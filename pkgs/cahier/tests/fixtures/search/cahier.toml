@@ -1,0 +1,103 @@
+# configuration of the fixture wiki, patterns use the syntax of the regex crate
+
+[schema]
+kinds = [
+  "profile",
+  "preference",
+  "decision",
+  "fact",
+  "incident",
+  "howto",
+  "status",
+  "reference",
+  "plan",
+  "spec",
+  "report",
+  "todo",
+]
+statuses = ["active", "done", "resolved", "stale", "superseded", "draft"]
+fields = [
+  "title",
+  "kind",
+  "project",
+  "tags",
+  "authors",
+  "created",
+  "updated",
+  "status",
+]
+reserved_tags = ["sensitive"]
+skip_dirs = [".git", ".direnv", "node_modules", "tools"]
+bad_code_points = [[0x00a0, 0x00a0], [0x2010, 0x2027], [0x1f000, 0x1faff]]
+
+[schema.kind_subdirs]
+plan = "plans"
+spec = "specs"
+report = "reports"
+todo = "todo"
+
+[schema.patterns]
+file = '^[a-z0-9]+(_[a-z0-9]+)*\.md$'
+project_dir = '^[a-z0-9][a-z0-9._-]*$'
+tag = '^[a-z0-9][a-z0-9-]*$'
+model_author = '^[a-z0-9-]+/[a-z0-9.-]+$'
+model = '^[a-z0-9][a-z0-9.-]*$'
+
+[commits]
+identity = "Test Author <test@example.com>"
+harnesses = ["Example Editor", "Other Editor"]
+harness_aliases = { ee = "Example Editor" }
+input_aliases = { example = "Example Editor", example-editor = "Example Editor", other = "Other Editor" }
+trailer = "Assisted-by"
+max_scopes = 3
+sibling_roots = ["projects", "ideas"]
+
+# identities that stay valid for commits made before the given unix time
+[commits.retired]
+"Test Author <old@example.com>" = 1700000000
+
+[prose]
+banned = '(?i-u)\b(synergy|paradigm(s)?|frictionless)\b'
+typographic = '[–—‘’“”…]'
+spelled_durations = '(?i-u)\b(one|two|three|ten)[ -](second|minute|hour|day|week)s?\b'
+abbreviated_durations = '(?-u)\b\d+(\.\d+)?(?u:\s)?(min|mins|sec|secs|hr|hrs)\b'
+
+[[prose.spelling]]
+pattern = '(?i-u)\b(organ|real|normal)is(e|es|ed|ing|ation|ations|er|ers|able|ably)\b'
+replace = '${1}iz${2}'
+
+[[prose.spelling]]
+pattern = '(?i-u)\b(col|flav|hon)our(s|ed|ing|ite|ites|able|ably|ful|less)?\b'
+replace = '${1}or${2}'
+
+[[prose.spelling]]
+pattern = '(?i-u)\bgrey(s|ed|ing|ish)?\b'
+replace = 'gray${1}'
+
+[[prose.spelling]]
+pattern = '(?i-u)\bwhilst\b'
+replace = 'while'
+
+[[prose.rules]]
+pattern = '(?i-u)\bwidget(s)?\b'
+label = "widget standing for a part"
+unless = 'widget toolkit'
+
+[[prose.rules]]
+pattern = '(?i-u)\bthingy\b'
+label = "vague noun"
+
+[sync]
+remote = "origin"
+branch = "master"
+automatic = false
+
+[search]
+boost = { title = 2.0, tags = 1.5, headings = 1.5, ident = 2.0, body = 1.0 }
+word_score = 6.0
+entries_per_page = 8
+sections_per_entry = 2
+max_bytes = 6144
+snippet_chars = 300
+section_bytes = 2048
+top_sections = 200

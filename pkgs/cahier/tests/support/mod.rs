@@ -264,8 +264,8 @@ impl TestRepo {
             .env("GIT_SSH_COMMAND", "")
     }
 
-    // a process in the root with the isolated environment
-    fn command(&self, program: impl AsRef<OsStr>) -> Command {
+    /// A process in the root with the isolated environment
+    pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
         let mut cmd = Command::new(program);
         cmd.env_clear();
         for kept in ["PATH", "TMPDIR"] {
@@ -295,6 +295,14 @@ impl TestRepo {
         );
         out
     }
+}
+
+/// Copies the markdown files of the wiki `name` below `tests/fixtures` into `repo`
+pub fn copy_fixture(name: &str, repo: &TestRepo) {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    copy_markdown(&base, &base, repo.path());
 }
 
 // copies the markdown files below `dir` to the same paths below `to`, taken relative to `base`

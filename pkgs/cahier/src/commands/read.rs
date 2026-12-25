@@ -15,7 +15,7 @@ use crate::sections::{self, Section};
 use crate::snapshot::{Snapshot, Target, below};
 
 /// Entries up to this size print whole
-const WHOLE_BYTES: usize = 12288;
+pub(crate) const WHOLE_BYTES: usize = 12288;
 
 /// Rows an outline shows, `top` included
 const OUTLINE_ROWS: usize = 100;

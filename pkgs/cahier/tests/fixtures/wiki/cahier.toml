@@ -93,7 +93,8 @@ branch = "master"
 automatic = false
 
 [search]
-boost = { title = 4.0, tags = 3.0, headings = 2.0, ident = 2.0, body = 1.0 }
+boost = { title = 2.0, tags = 1.5, headings = 1.5, ident = 2.0, body = 1.0 }
+word_score = 6.0
 entries_per_page = 8
 sections_per_entry = 2
 max_bytes = 6144
