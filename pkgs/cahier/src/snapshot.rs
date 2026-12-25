@@ -104,22 +104,28 @@ impl Snapshot {
 pub fn stat_worktree(root: &Path, cfg: &Config) -> anyhow::Result<Vec<Stat>> {
     walk(root, cfg)?
         .into_iter()
-        .map(|path| {
-            let abs = root.join(&path);
-            let meta = fs::symlink_metadata(&abs)
-                .with_context(|| format!("Cannot stat {}", abs.display()))?;
-            let mtime = meta
-                .modified()
-                .with_context(|| format!("Cannot read the modification time of {}", abs.display()))?
-                .duration_since(UNIX_EPOCH)
-                .with_context(|| format!("{} was modified before 1970", abs.display()))?;
-            Ok(Stat {
-                path,
-                size: meta.len(),
-                mtime_ns: mtime.as_nanos(),
-            })
-        })
+        .filter_map(|path| stat(root, path).transpose())
         .collect()
+}
+
+// `None` for a file that another session removed since the walk
+fn stat(root: &Path, path: String) -> anyhow::Result<Option<Stat>> {
+    let abs = root.join(&path);
+    let meta = match fs::symlink_metadata(&abs) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err).with_context(|| format!("Cannot stat {}", abs.display())),
+    };
+    let mtime = meta
+        .modified()
+        .with_context(|| format!("Cannot read the modification time of {}", abs.display()))?
+        .duration_since(UNIX_EPOCH)
+        .with_context(|| format!("{} was modified before 1970", abs.display()))?;
+    Ok(Some(Stat {
+        path,
+        size: meta.len(),
+        mtime_ns: mtime.as_nanos(),
+    }))
 }
 
 /// Whether a file at repository path `path` belongs to a snapshot, for the worktree and for trees alike
@@ -390,6 +396,12 @@ mod tests {
             assert_eq!(stat.size, meta.len(), "{}", stat.path);
             assert_eq!(stat.mtime_ns, mtime.as_nanos(), "{}", stat.path);
         }
+    }
+
+    #[test]
+    fn stat_skips_a_file_removed_since_the_walk() {
+        let dir = worktree();
+        assert_eq!(stat(dir.path(), "gone.md".to_owned()).unwrap(), None);
     }
 
     #[test]

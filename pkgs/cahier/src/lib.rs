@@ -14,5 +14,7 @@ pub mod lock;
 pub mod message;
 pub mod problem;
 pub mod prose;
+pub mod render;
+pub mod search;
 pub mod sections;
 pub mod snapshot;
