@@ -2,8 +2,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use serde::Serialize;
@@ -15,7 +14,7 @@ use crate::config::Config;
 use crate::entry;
 use crate::exit::Exit;
 use crate::fmt::format_markdown;
-use crate::snapshot::Snapshot;
+use crate::snapshot::{Snapshot, Target, below};
 
 #[derive(Serialize)]
 struct Report<'a> {
@@ -130,6 +129,7 @@ fn named<'a>(
                 }
                 named.extend(inside);
             }
+            Some(Target::Missing(_)) => return Err(format!("{shown} does not exist")),
             Some(Target::File(file)) => match entries.iter().find(|entry| **entry == file) {
                 Some(entry) => {
                     named.insert(*entry);
@@ -140,56 +140,4 @@ fn named<'a>(
         }
     }
     Ok(named)
-}
-
-enum Target {
-    /// A directory, as a repository path, empty for the root
-    Dir(String),
-    /// Anything else, as a repository path
-    File(String),
-}
-
-// where `path` lies below `root`, a canonical path, or `None` outside it
-//
-// a directory is resolved whole, anything else through its parent, so that a symbolic link names itself rather than
-// its target, which no snapshot holds
-fn below(root: &Path, path: &Path) -> Result<Option<Target>, String> {
-    let shown = path.display();
-    let meta = fs::symlink_metadata(path).map_err(|err| match err.kind() {
-        ErrorKind::NotFound => format!("{shown} does not exist"),
-        _ => format!("Cannot stat {shown}: {err}"),
-    })?;
-    let (dir, name) = if meta.is_dir() {
-        (path, None)
-    } else {
-        let name = path
-            .file_name()
-            .ok_or_else(|| format!("{shown} is not an entry"))?;
-        let parent = match path.parent() {
-            Some(parent) if parent != Path::new("") => parent,
-            _ => Path::new("."),
-        };
-        (parent, Some(name))
-    };
-    let dir = fs::canonicalize(dir).map_err(|err| format!("Cannot resolve {shown}: {err}"))?;
-    let Ok(rel) = dir.strip_prefix(root) else {
-        return Ok(None);
-    };
-    let mut parts = Vec::new();
-    for part in rel.components().chain(name.map(Component::Normal)) {
-        let Component::Normal(part) = part else {
-            return Ok(None);
-        };
-        // a name that is not UTF-8 is in no snapshot
-        let part = part
-            .to_str()
-            .ok_or_else(|| format!("{shown} is not an entry"))?;
-        parts.push(part);
-    }
-    let rel = parts.join("/");
-    Ok(Some(if name.is_some() {
-        Target::File(rel)
-    } else {
-        Target::Dir(rel)
-    }))
 }

@@ -21,8 +21,8 @@ fn main() -> ExitCode {
         Command::Check(args) => commands::check::run(&root, &config, cli.json, args),
         Command::Fmt(args) => commands::fmt::run(&root, &config, cli.json, args),
         Command::Index(args) => commands::index::run(&root, &config, cli.json, args),
-        Command::Commit(_)
-        | Command::Log(_)
+        Command::Commit(args) => commands::commit::run(&root, &config, cli.json, args),
+        Command::Log(_)
         | Command::Hook(_)
         | Command::Find(_)
         | Command::Context(_)

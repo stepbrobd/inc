@@ -31,6 +31,7 @@ const POLL: Duration = Duration::from_millis(20);
 pub struct Git {
     root: PathBuf,
     batch: bool,
+    limit: Option<Duration>,
     env: Vec<(String, String)>,
 }
 
@@ -41,7 +42,7 @@ pub struct Run {
     pub env: Vec<(String, String)>,
     /// Bytes written to the standard input, which is empty when `None`
     pub input: Option<Vec<u8>>,
-    /// Limit of the whole call, which overrides the limit of batch mode
+    /// Limit of the whole call, which overrides the runner's
     pub timeout: Option<Duration>,
 }
 
@@ -59,6 +60,7 @@ impl Git {
         Git {
             root: root.to_path_buf(),
             batch: false,
+            limit: None,
             env: Vec::new(),
         }
     }
@@ -72,6 +74,12 @@ impl Git {
         self
     }
 
+    /// The same runner with a limit for every call, which a limit in a call's [`Run`] overrides
+    pub fn limit(mut self, limit: Duration) -> Git {
+        self.limit = Some(limit);
+        self
+    }
+
     /// The same runner with a variable set for every call, before the batch variables and those of each call's [`Run`]
     ///
     /// A `GIT_SSH_COMMAND` set here replaces the process's own and counts as inherited in batch mode.
@@ -82,7 +90,16 @@ impl Git {
 
     /// The repository directory shared by all worktrees, from `git rev-parse --git-common-dir`
     pub fn common_dir(&self) -> anyhow::Result<PathBuf> {
-        let out = self.ok(&["rev-parse", "--git-common-dir"])?;
+        self.dir("--git-common-dir")
+    }
+
+    /// The repository directory of the root's own worktree, which holds its index, from `git rev-parse --git-dir`
+    pub fn git_dir(&self) -> anyhow::Result<PathBuf> {
+        self.dir("--git-dir")
+    }
+
+    fn dir(&self, which: &str) -> anyhow::Result<PathBuf> {
+        let out = self.ok(&["rev-parse", which])?;
         let dir = out.strip_suffix('\n').unwrap_or(&out);
         // relative to the working directory of the call, which is the root
         Ok(self.root.join(dir))
@@ -96,6 +113,7 @@ impl Git {
     pub fn out(&self, args: &[&str], run: Run) -> anyhow::Result<Out> {
         let limit = run
             .timeout
+            .or(self.limit)
             .or(self.batch.then_some(BATCH_LIMIT))
             .and_then(Limit::new);
         let mut env = self.env.clone();
@@ -187,24 +205,25 @@ impl Git {
 
         let (tx, rx) = mpsc::channel();
         let mut pending = 2;
+        let mut threads = Vec::new();
         if let Some(input) = input {
             let stdin = child.stdin.take().expect("stdin is piped");
             let tx = tx.clone();
             pending += 1;
             // a send fails only once the call has given up on the result
-            thread::spawn(move || {
+            threads.push(thread::spawn(move || {
                 let _ = tx.send(Piece::Stdin(feed(stdin, &input)));
-            });
+            }));
         }
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
         let tx_out = tx.clone();
-        thread::spawn(move || {
+        threads.push(thread::spawn(move || {
             let _ = tx_out.send(Piece::Stdout(drain(stdout)));
-        });
-        thread::spawn(move || {
+        }));
+        threads.push(thread::spawn(move || {
             let _ = tx.send(Piece::Stderr(drain(stderr)));
-        });
+        }));
 
         let (stdout, stderr) = match collect(&rx, pending, limit, args) {
             Ok(both) => both,
@@ -216,6 +235,12 @@ impl Git {
                 };
             }
         };
+        // each has reported and is ending, and a caller that holds signals back needs them gone, see `lock::Deferred`
+        for thread in threads {
+            thread
+                .join()
+                .map_err(|_| anyhow!("A thread around {} panicked", command(args)))?;
+        }
         let status = match limit {
             None => child
                 .wait()
@@ -508,6 +533,15 @@ mod tests {
         assert_eq!(out.code, -1);
         assert_eq!(out.stderr, "timed out after 0.2 s");
         assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    }
+
+    #[test]
+    fn a_limit_of_the_runner_yields_to_that_of_a_call() {
+        let (_dir, git) = isolated();
+        let git = git.limit(Duration::from_millis(200));
+        let args = ["-c", "alias.wait=!sleep 1", "wait"];
+        assert_eq!(git.out(&args, Run::default()).unwrap().code, -1);
+        assert_eq!(git.out(&args, within(BATCH_LIMIT)).unwrap().code, 0);
     }
 
     #[test]

@@ -96,7 +96,7 @@ pub(crate) fn sort_paths(paths: &mut [&str]) {
 }
 
 /// The characters of [`is_space`] as the inside of a regex class
-const SPACE_CLASS: &str = r"\t\n\x0B\x0C\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
+pub(crate) const SPACE_CLASS: &str = r"\t\n\x0B\x0C\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
 
 /// Whitespace of the entry and message rules, Unicode White_Space without U+0085 and with U+FEFF
 pub(crate) fn is_space(c: char) -> bool {

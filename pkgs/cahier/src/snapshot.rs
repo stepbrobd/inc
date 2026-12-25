@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
+use std::io::{self, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use anyhow::{Context, anyhow, bail, ensure};
@@ -122,7 +123,7 @@ pub fn stat_worktree(root: &Path, cfg: &Config) -> anyhow::Result<Vec<Stat>> {
 }
 
 /// Whether a file at repository path `path` belongs to a snapshot, for the worktree and for trees alike
-fn wanted(path: &str, cfg: &Config) -> bool {
+pub(crate) fn wanted(path: &str, cfg: &Config) -> bool {
     path != INDEX && path.ends_with(".md") && !in_skipped_dir(path.as_bytes(), cfg)
 }
 
@@ -228,6 +229,92 @@ fn parse_batch(
     Ok(files)
 }
 
+/// What a path given by a caller names below the root, as a repository path
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Target {
+    /// A directory, empty for the root
+    Dir(String),
+    /// Anything else that exists, a symbolic link included
+    File(String),
+    /// Nothing in the worktree
+    Missing(String),
+}
+
+/// Where `path`, absolute or relative to the working directory, lies below `root`, a canonical path, or `None`
+/// outside it
+///
+/// A directory is resolved whole, anything else through its parent, so that a symbolic link names itself rather than
+/// its target. For a path that does not exist, the part that does is resolved and the rest is taken as written. The
+/// error is the message for the caller.
+pub(crate) fn below(root: &Path, path: &Path) -> Result<Option<Target>, String> {
+    let shown = path.display();
+    let (dir, rest, kind): (PathBuf, PathBuf, fn(String) -> Target) =
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() => (resolve(path, path)?, PathBuf::new(), Target::Dir),
+            Ok(_) => {
+                let name = path
+                    .file_name()
+                    .ok_or_else(|| format!("{shown} names no file"))?;
+                let parent = path.parent().unwrap_or(Path::new(""));
+                (resolve(parent, path)?, name.into(), Target::File)
+            }
+            Err(err) if missing(&err) => {
+                let (dir, rest) = existing(path)?;
+                (dir, rest, Target::Missing)
+            }
+            Err(err) => return Err(format!("Cannot stat {shown}: {err}")),
+        };
+    let mut abs = dir;
+    for part in rest.components() {
+        match part {
+            Component::ParentDir => {
+                abs.pop();
+            }
+            part => abs.push(part),
+        }
+    }
+    let Ok(rel) = abs.strip_prefix(root) else {
+        return Ok(None);
+    };
+    let rel = rel
+        .to_str()
+        .ok_or_else(|| format!("{shown} is not UTF-8"))?;
+    Ok(Some(kind(rel.to_owned())))
+}
+
+/// Whether `err` says that a path does not exist, a path below a file included
+pub(crate) fn missing(err: &io::Error) -> bool {
+    matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
+// the canonical form of the directory `dir`, the working directory when empty, on the way to `path`
+fn resolve(dir: &Path, path: &Path) -> Result<PathBuf, String> {
+    let dir = if dir == Path::new("") {
+        Path::new(".")
+    } else {
+        dir
+    };
+    fs::canonicalize(dir).map_err(|err| format!("Cannot resolve {}: {err}", path.display()))
+}
+
+// the longest start of the missing `path` that is a directory, in canonical form, and the rest of `path`
+fn existing(path: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let parts: Vec<Component> = path.components().collect();
+    for at in (0..parts.len()).rev() {
+        let start: PathBuf = parts[..at].iter().collect();
+        let dir = if at == 0 { Path::new(".") } else { &start };
+        match fs::metadata(dir) {
+            Ok(meta) if meta.is_dir() => {
+                return Ok((resolve(dir, path)?, parts[at..].iter().collect()));
+            }
+            Ok(_) => {}
+            Err(err) if missing(&err) => {}
+            Err(err) => return Err(format!("Cannot stat {}: {err}", dir.display())),
+        }
+    }
+    Err("An empty path names no file".to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -324,6 +411,39 @@ mod tests {
         for (path, kept) in cases {
             assert_eq!(wanted(path, &cfg), kept, "{path}");
         }
+    }
+
+    #[test]
+    fn below_names_what_the_worktree_lacks() {
+        let dir = worktree();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        // the root as the caller may write it, through a symbolic link on darwin
+        let named = |path: &str| below(&root, &dir.path().join(path)).unwrap();
+        let cases = [
+            ("projects", Target::Dir("projects".to_owned())),
+            ("", Target::Dir(String::new())),
+            ("link.md", Target::File("link.md".to_owned())),
+            (
+                "linked/alpha/new.md",
+                Target::File("projects/alpha/new.md".to_owned()),
+            ),
+            (
+                "linked/gone/x.md",
+                Target::Missing("projects/gone/x.md".to_owned()),
+            ),
+            ("gone/deep/../x.md", Target::Missing("gone/x.md".to_owned())),
+            (
+                "readme.md/x.md",
+                Target::Missing("readme.md/x.md".to_owned()),
+            ),
+        ];
+        for (path, target) in cases {
+            assert_eq!(named(path), Some(target), "{path}");
+        }
+        for outside in ["..", "../x.md", "gone/../../x.md"] {
+            assert_eq!(named(outside), None, "{outside}");
+        }
+        assert!(below(&root, Path::new("")).is_err());
     }
 
     #[test]

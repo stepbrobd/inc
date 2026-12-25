@@ -10,15 +10,37 @@
 
 use std::env;
 use std::ffi::OsStr;
-use std::fs;
+use std::fs::{self, File};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::{LazyLock, mpsc};
+use std::thread;
+use std::time::Duration;
 
 use cahier::git::Git;
+use chrono::Timelike;
 use tempfile::TempDir;
 
 pub const NAME: &str = "Test Author";
 pub const EMAIL: &str = "test@example.com";
+
+// a time zone where the test starts around noon, so that no test runs across midnight, and its date
+static TZ: LazyLock<(String, String)> = LazyLock::new(|| {
+    let now = chrono::Utc::now();
+    let ahead = 12 - i64::from(now.hour());
+    let there = now + chrono::TimeDelta::hours(ahead);
+    // the sign is reversed in this syntax
+    (
+        format!("TST{:+}", -ahead),
+        there.format("%Y-%m-%d").to_string(),
+    )
+});
+
+/// The local date in every process started here
+pub fn today() -> String {
+    TZ.1.clone()
+}
 
 /// A wiki checkout with its own home, cache, configuration directory and signing key
 pub struct TestRepo {
@@ -146,6 +168,81 @@ impl TestRepo {
             .unwrap()
     }
 
+    /// Runs the built binary in the root with the variables of `env` added, whatever its exit code
+    pub fn cahier_env(&self, env: &[(&str, &str)], args: &[&str]) -> Output {
+        self.command(env!("CARGO_BIN_EXE_cahier"))
+            .envs(env.iter().copied())
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    /// Starts the built binary in the root with its output captured
+    pub fn start(&self, args: &[&str]) -> Child {
+        self.start_env(&[], args)
+    }
+
+    /// Starts the built binary like [`TestRepo::start`] with the variables of `env` added
+    pub fn start_env(&self, env: &[(&str, &str)], args: &[&str]) -> Child {
+        self.command(env!("CARGO_BIN_EXE_cahier"))
+            .envs(env.iter().copied())
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    /// A `PATH` whose `git` runs the shell commands `body` and then, unless they exit, git itself as `"$REAL" "$@"`
+    ///
+    /// The commands see the test's own `PATH`, so a `git` among them is git itself.
+    pub fn shim(&self, body: &str) -> String {
+        let path = env::var("PATH").unwrap();
+        let real = env::split_paths(&path)
+            .map(|dir| dir.join("git"))
+            .find(|git| git.is_file())
+            .unwrap();
+        let script = self.script(
+            "shim/git",
+            &format!(
+                "REAL='{}'\nexport PATH='{path}'\n{body}\nexec \"$REAL\" \"$@\"",
+                real.display()
+            ),
+        );
+        format!("{}:{path}", script.parent().unwrap().display())
+    }
+
+    /// Makes a named pipe at `path` below the git directory, for [`TestRepo::reached`]
+    pub fn fifo(&self, path: &str) {
+        self.run(
+            self.command("mkfifo")
+                .arg(self.root.join(".git").join(path)),
+        );
+    }
+
+    /// Waits until a script reads the named pipe at `path` below the git directory, which holds it until the drop of
+    /// the result
+    pub fn reached(&self, path: &str) -> File {
+        let path = self.root.join(".git").join(path);
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            // blocks until the other end is open
+            let _ = tx.send(File::options().write(true).open(path));
+        });
+        rx.recv_timeout(Duration::from_secs(30))
+            .expect("no script reached the pipe")
+            .unwrap()
+    }
+
+    /// Writes an executable shell script holding `body` to `path` below the git directory and returns its path
+    pub fn script(&self, path: &str, body: &str) -> PathBuf {
+        let path = self.root.join(".git").join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
     /// Reads `path` below the root
     pub fn read(&self, path: &str) -> String {
         fs::read_to_string(self.root.join(path)).unwrap()
@@ -181,7 +278,8 @@ impl TestRepo {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("HOME", base.join("home"))
             .env("XDG_CONFIG_HOME", base.join("config"))
-            .env("XDG_CACHE_HOME", base.join("cache"));
+            .env("XDG_CACHE_HOME", base.join("cache"))
+            .env("TZ", &TZ.0);
         if self.root.is_dir() {
             cmd.current_dir(&self.root);
         }

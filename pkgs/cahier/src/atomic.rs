@@ -18,6 +18,19 @@ const ATTEMPTS: u32 = 100;
 /// `.md`. It is removed when a later step fails. Fails on a symbolic link at `path`, which the rename would replace
 /// by a file.
 pub fn write(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    write_if(path, bytes, || Ok(true)).map(|_| ())
+}
+
+/// Writes like [`write`] when `still` answers true, and returns its answer
+///
+/// `still` runs once the new content is on the disk and right before the rename, the one step after it. A change
+/// of `path` that `still` looks for is therefore missed only when it falls between the two, which no call on a path
+/// can rule out.
+pub fn write_if(
+    path: &Path,
+    bytes: &[u8],
+    still: impl FnOnce() -> anyhow::Result<bool>,
+) -> anyhow::Result<bool> {
     let mode = match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => bail!("{} is a symbolic link", path.display()),
         Ok(meta) => Some(meta.permissions().mode() & 0o7777),
@@ -32,18 +45,29 @@ pub fn write(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
             Some(mode) => file.set_permissions(Permissions::from_mode(mode)),
             None => Ok(()),
         })
-        .and_then(|()| file.sync_all())
-        .and_then(|()| fs::rename(&tmp, path));
+        .and_then(|()| file.sync_all());
     drop(file);
-    let Err(err) = written else {
-        return Ok(());
-    };
+    let cannot = || format!("Cannot write {}", path.display());
+    let done = written.with_context(cannot).and_then(|()| {
+        let still = still()?;
+        if still {
+            fs::rename(&tmp, path).with_context(cannot)?;
+        }
+        Ok(still)
+    });
+    if matches!(done, Ok(true)) {
+        return done;
+    }
     let left = match fs::remove_file(&tmp) {
         Ok(()) => String::new(),
         Err(gone) if gone.kind() == ErrorKind::NotFound => String::new(),
-        Err(kept) => format!(", and {} stays behind: {kept}", tmp.display()),
+        Err(kept) => format!("{} stays behind: {kept}", tmp.display()),
     };
-    Err(err).with_context(|| format!("Cannot write {}{left}", path.display()))
+    match done {
+        Err(err) if !left.is_empty() => Err(err.context(left)),
+        Ok(_) if !left.is_empty() => bail!(left),
+        done => done,
+    }
 }
 
 /// `err`, preceded by the paths in `done` when there are any, for a failure after some files were written
@@ -119,6 +143,27 @@ mod tests {
         assert_eq!(meta.permissions().mode() & 0o7777, 0o640);
         assert_ne!(meta.ino(), inode);
         assert_eq!(names(dir.path()), ["a.md"]);
+    }
+
+    #[test]
+    fn an_edit_during_the_write_is_kept() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("a.md");
+        fs::write(&path, "old\n").unwrap();
+        let compare = || Ok(fs::read(&path)? == b"old\n");
+        let written = write_if(&path, b"new\n", || {
+            // the new content is complete before the comparison
+            let tmp = dir.path().join(format!(".a.md.{}.tmp", std::process::id()));
+            assert_eq!(fs::read_to_string(tmp).unwrap(), "new\n");
+            fs::write(&path, "edit\n")?;
+            compare()
+        });
+        assert!(!written.unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "edit\n");
+        assert_eq!(names(dir.path()), ["a.md"]);
+        fs::write(&path, "old\n").unwrap();
+        assert!(write_if(&path, b"new\n", compare).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new\n");
     }
 
     #[test]
