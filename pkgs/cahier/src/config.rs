@@ -30,7 +30,6 @@ pub struct Schema {
     pub statuses: Vec<String>,
     /// Frontmatter fields in their canonical order
     pub fields: Vec<String>,
-    pub reserved_tags: Vec<String>,
     pub skip_dirs: Vec<String>,
     /// Inclusive ranges of code points that entries must not contain
     pub bad_code_points: Vec<(u32, u32)>,

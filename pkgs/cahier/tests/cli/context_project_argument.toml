@@ -6,13 +6,13 @@ env.add.GIT_CONFIG_GLOBAL = "/dev/null"
 env.add.GIT_CONFIG_NOSYSTEM = "1"
 status.code = 0
 stdout = """
-Sync: not run yet
+Sync: [..]
 
 == projects/alpha/readme.md  Alpha  [status active, 329 B, 21 lines]
 A library that parses configuration files.
 alpha  lines 12-16  54 B
   layout  lines 17-21  123 B
-More: cahier read projects/alpha/readme.md#id or cahier read projects/alpha/readme.md --lines A-B or cahier read projects/alpha/readme.md --full
+More: cahier --root [..] read projects/alpha/readme.md#id or cahier --root [..] read projects/alpha/readme.md --lines A-B or cahier --root [..] read projects/alpha/readme.md --full
 
 Components:
 projects/alpha/pkgs/tool/readme.md  The tool component

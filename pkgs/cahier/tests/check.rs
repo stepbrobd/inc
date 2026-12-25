@@ -537,3 +537,19 @@ fn fix_spelling_failure_names_rewritten_files() {
     );
     assert_eq!(repo.read("ideas/gamma/spelling_b.md"), text);
 }
+
+#[test]
+fn fix_spelling_keeps_code_and_link_targets() {
+    let repo = TestRepo::fixture();
+    let british = ["gr", "ey"].concat();
+    let kept = format!(
+        "````text\n```\n{british}\n```\n{british}\n````\n\n    let x = {british};\n\nSee [a page]({british}.md)."
+    );
+    let text = with(&global(), "Some text.", &format!("{kept} A {british} one."));
+    repo.write("global/code.md", &text);
+    repo.write(&format!("global/{british}.md"), &global());
+    let out = repo.cahier(&["check", "--fix-spelling"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let fixed = with(&global(), "Some text.", &format!("{kept} A gray one."));
+    assert_eq!(repo.read("global/code.md"), fixed);
+}

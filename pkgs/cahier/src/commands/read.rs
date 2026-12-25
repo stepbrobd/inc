@@ -7,8 +7,10 @@ use std::path::Path;
 use anyhow::Context;
 use serde::Serialize;
 
-use crate::cli::{LineRange, ReadArgs};
+use super::{emit, emit_json};
+use crate::cli::{LineRange, ReadArgs, cahier};
 use crate::config::Config;
+use crate::entry::HIDDEN;
 use crate::entry::frontmatter::{self, Value};
 use crate::exit::Exit;
 use crate::sections::{self, Section};
@@ -124,12 +126,12 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &ReadArgs) -> anyhow::Re
             exit = Exit::Failed;
         }
         if json {
-            println!("{}", serde_json::to_string(&read)?);
+            emit_json(&read)?;
         } else {
             if let Some(error) = &read.error {
                 eprintln!("{error}");
             }
-            print!("{}", read.text());
+            emit(&read.text())?;
         }
     }
     Ok(exit)
@@ -252,7 +254,7 @@ pub(crate) fn header(
         out.push_str(&format!("  {title}"));
     }
     out.push_str(&format!("  [{}]\n", facts.join(", ")));
-    if let Some(status @ ("stale" | "superseded")) = status {
+    if let Some(status) = status.filter(|status| HIDDEN.contains(status)) {
         out.push_str(&format!("Status: {status}\n"));
     }
     out
@@ -295,7 +297,8 @@ pub(crate) fn outline_text(path: &str, outline: &[Item], more_headings: usize) -
 
 /// The commands that read more of the entry at `path`, each one whole and apart from the others
 pub(crate) fn more(path: &str) -> String {
-    format!("cahier read {path}#id or cahier read {path} --lines A-B or cahier read {path} --full")
+    let read = format!("{} read {path}", cahier());
+    format!("{read}#id or {read} --lines A-B or {read} --full")
 }
 
 impl Read<'_> {

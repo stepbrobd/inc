@@ -1,20 +1,18 @@
 //! `cahier list`, and the entries and filter that `context` and `tags` share
 
-use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 
 use anyhow::Context;
 use serde::Serialize;
 
-use crate::cli::ListArgs;
+use super::{emit, emit_json};
+use crate::cli::{ListArgs, PageArgs, cahier, quote};
 use crate::config::Config;
 use crate::entry::frontmatter::{self, Value};
-use crate::entry::{self, Entry, valid_date};
+use crate::entry::{self, Entry, HIDDEN, valid_date};
 use crate::exit::Exit;
+use crate::search::schema::NO_STATUS;
 use crate::snapshot::Snapshot;
-
-/// The statuses a listing hides unless asked for
-const HIDDEN: [&str; 2] = ["stale", "superseded"];
 
 /// Which entries to show, every condition that is set must hold
 #[derive(Debug, Default)]
@@ -38,6 +36,7 @@ impl Filter<'_> {
             && match self.status {
                 None => !status.is_some_and(|status| HIDDEN.contains(&status)),
                 Some("any") => true,
+                Some(NO_STATUS) => status.is_none(),
                 Some(wanted) => status == Some(wanted),
             }
             && self.since.is_none_or(|date| entry.updated.as_str() >= date)
@@ -83,14 +82,14 @@ pub(crate) fn known(text: &str) -> Option<&str> {
     (!text.is_empty()).then_some(text)
 }
 
-/// Every entry of `snapshot` in the order of [`entry::paths`], as far as its frontmatter reads
+/// Every entry of `snapshot` in path order, as far as its frontmatter reads
 ///
 /// An entry whose frontmatter does not read as [`entry::metadata`] needs it, which `check` reports, still takes its
 /// place: with the fields that were read, empty strings for the others, the project of its directory and no
 /// component.
 pub(crate) fn entries(snapshot: &Snapshot, cfg: &Config) -> anyhow::Result<Vec<Entry>> {
-    entry::paths(snapshot)
-        .into_iter()
+    snapshot
+        .paths()
         .map(|path| {
             let bytes = snapshot
                 .bytes(path)
@@ -129,8 +128,6 @@ fn partial(path: &str, text: &str) -> Entry {
         created: scalar("created"),
         updated: scalar("updated"),
         status: known(&status).map(str::to_owned),
-        bytes: text.len(),
-        lines: text.lines().count(),
     }
 }
 
@@ -138,7 +135,7 @@ fn partial(path: &str, text: &str) -> Entry {
 ///
 /// Stale and superseded entries are left out unless `--status` names them or is `any`. A project with no directory
 /// below `projects/` or `ideas/`, an unknown kind or status and an invalid date are usage errors. The JSON output is
-/// one object per entry and line.
+/// one object per entry and line. A list past 16 KB is cut unless `--all` is given.
 pub fn run(root: &Path, cfg: &Config, json: bool, args: &ListArgs) -> anyhow::Result<Exit> {
     let snapshot = Snapshot::from_worktree(root, cfg)?;
     if let Some(msg) = invalid(args, cfg, &snapshot) {
@@ -153,17 +150,34 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &ListArgs) -> anyhow::Re
         status: args.status.as_deref(),
         since: args.since.as_deref(),
     };
-    let mut out = String::new();
-    for entry in entries.iter().filter(|entry| filter.matches(entry)) {
-        let row = Row::of(entry);
-        if json {
-            out.push_str(&serde_json::to_string(&row)?);
-        } else {
-            out.push_str(&row.text());
+    let rows = entries
+        .iter()
+        .filter(|entry| filter.matches(entry))
+        .map(|entry| {
+            let row = Row::of(entry);
+            Ok(if json {
+                serde_json::to_string(&row)?
+            } else {
+                row.text()
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let mut command = format!("{} list", cahier());
+    let tags = args.tags.iter().map(|tag| ("--tag", Some(tag)));
+    for (flag, value) in [
+        ("-p", args.project.as_ref()),
+        ("--kind", args.kind.as_ref()),
+        ("--status", args.status.as_ref()),
+        ("--since", args.since.as_ref()),
+    ]
+    .into_iter()
+    .chain(tags)
+    {
+        if let Some(value) = value {
+            command.push_str(&format!(" {flag} {}", quote(value)));
         }
-        out.push('\n');
     }
-    emit(&out)?;
+    print_page(&rows, "entries", &args.page, json, &command)?;
     Ok(Exit::Ok)
 }
 
@@ -183,11 +197,11 @@ fn invalid(args: &ListArgs, cfg: &Config, snapshot: &Snapshot) -> Option<String>
         ));
     }
     if let Some(status) = &args.status
-        && status != "any"
+        && ![NO_STATUS, "any"].contains(&status.as_str())
         && !schema.statuses.contains(status)
     {
         return Some(format!(
-            "Unknown status {status}, expected one of {}, or any",
+            "Unknown status {status}, expected one of {}, {NO_STATUS} or any",
             schema.statuses.join(", ")
         ));
     }
@@ -207,12 +221,63 @@ fn has_dir(snapshot: &Snapshot, name: &str) -> bool {
         .any(|path| dirs.iter().any(|dir| path.starts_with(dir.as_str())))
 }
 
-/// Writes `text` to stdout, where a reader that stops early, as `head` does, is no failure
-pub(crate) fn emit(text: &str) -> anyhow::Result<()> {
-    match io::stdout().lock().write_all(text.as_bytes()) {
-        Err(err) if err.kind() == ErrorKind::BrokenPipe => Ok(()),
-        other => other.context("Cannot write to stdout"),
+/// Bytes of the rows one call prints
+const PAGE_BYTES: usize = 16 * 1024;
+
+/// The end of a JSON listing that leaves rows out
+#[derive(Serialize)]
+struct End {
+    shown: usize,
+    total: usize,
+    /// The command for the next rows
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next: Option<String>,
+}
+
+/// Prints `rows` from the offset of `page` on, as many as fit into 16 KB, or all of them when asked to
+///
+/// Unless every row is printed, a last line tells how many there are, with `command` and an offset for the next ones.
+pub(crate) fn print_page(
+    rows: &[String],
+    what: &str,
+    page: &PageArgs,
+    json: bool,
+    command: &str,
+) -> anyhow::Result<()> {
+    let total = rows.len();
+    let (mut out, mut shown) = (String::new(), 0);
+    for row in rows.iter().skip(page.offset) {
+        if shown > 0 && !page.all && out.len() + row.len() >= PAGE_BYTES {
+            break;
+        }
+        out.push_str(row);
+        out.push('\n');
+        shown += 1;
     }
+    let at = page.offset + shown;
+    let next = (at < total).then(|| {
+        let json = if json { " --json" } else { "" };
+        format!("{command}{json} --offset {at}")
+    });
+    if shown == total {
+        return emit(&out);
+    }
+    if json {
+        emit(&out)?;
+        return emit_json(&End { shown, total, next });
+    }
+    if shown == 0 {
+        out.push_str(&past_the_end(page.offset, total, what));
+    } else {
+        let more = next.map_or(String::new(), |next| format!(" More: {next}"));
+        out.push_str(&format!("{shown} of {total} {what}.{more}\n"));
+    }
+    emit(&out)
+}
+
+/// The line of a page that starts after the last of `total` results
+pub(crate) fn past_the_end(offset: usize, total: usize, what: &str) -> String {
+    format!("--offset {offset} is past the end, there are {total} {what}.\n")
 }
 
 #[cfg(test)]
@@ -240,8 +305,6 @@ mod tests {
             created: "2026-01-01".to_owned(),
             updated: updated.to_owned(),
             status: status.map(str::to_owned),
-            bytes: 0,
-            lines: 0,
         }
     }
 
@@ -262,6 +325,11 @@ mod tests {
             ..Filter::default()
         };
         assert!(named.matches(&stale) && !named.matches(&fresh));
+        let none = Filter {
+            status: Some("none"),
+            ..Filter::default()
+        };
+        assert!(none.matches(&fresh) && !none.matches(&stale));
         let tags = ["x".to_owned(), "y".to_owned()];
         let both = Filter {
             tags: &tags,
@@ -296,6 +364,7 @@ mod tests {
             tags: Vec::new(),
             status: status.map(str::to_owned),
             since: since.map(str::to_owned),
+            page: PageArgs::default(),
         };
         let check = |args: ListArgs| invalid(&args, &cfg, &snapshot);
         assert_eq!(
@@ -308,6 +377,7 @@ mod tests {
             None
         );
         assert_eq!(check(args(Some("gamma"), None, Some("stale"), None)), None);
+        assert_eq!(check(args(None, None, Some("none"), None)), None);
         let msg = check(args(None, Some("essay"), None, None)).unwrap();
         assert!(
             msg.starts_with("Unknown kind essay, expected one of profile, "),

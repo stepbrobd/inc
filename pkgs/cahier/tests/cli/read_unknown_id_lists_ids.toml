@@ -19,7 +19,7 @@ updated: 2026-01-04
 notes-on-conventions  lines 12-14  25 B
   names  lines 15-18  69 B
   dates  lines 19-21  84 B
-More: cahier read global/notes.md#id or cahier read global/notes.md --lines A-B or cahier read global/notes.md --full
+More: cahier --root [..] read global/notes.md#id or cahier --root [..] read global/notes.md --lines A-B or cahier --root [..] read global/notes.md --full
 """
 stderr = """
 global/notes.md has no section nope

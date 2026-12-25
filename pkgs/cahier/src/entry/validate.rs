@@ -62,7 +62,7 @@ pub(super) fn validate(
     if !out.clean() {
         return None;
     }
-    fields.entry(path, &layout, &text)
+    fields.entry(path, &layout)
 }
 
 /// One problem for each idea whose directory name is also a project's, in the order the ideas first appear in `paths`
@@ -222,8 +222,8 @@ pub(super) struct Fields {
 }
 
 impl Fields {
-    /// The entry at `path` with the text `text`, when every field it holds was read
-    pub(super) fn entry(self, path: &str, layout: &Layout, text: &str) -> Option<Entry> {
+    /// The entry at `path`, when every field it holds was read
+    pub(super) fn entry(self, path: &str, layout: &Layout) -> Option<Entry> {
         Some(Entry {
             path: path.to_owned(),
             title: self.title?,
@@ -236,8 +236,6 @@ impl Fields {
             created: self.created?,
             updated: self.updated?,
             status: self.status,
-            bytes: text.len(),
-            lines: text.lines().count(),
         })
     }
 }
@@ -574,8 +572,6 @@ mod tests {
         let entry = entry.unwrap();
         assert_eq!(entry.title, "Notes");
         assert_eq!(entry.project, None);
-        assert_eq!(entry.bytes, ENTRY.len());
-        assert_eq!(entry.lines, 12);
     }
 
     #[test]

@@ -4,13 +4,14 @@ use std::path::Path;
 
 use serde::{Serialize, Serializer};
 
+use super::{emit, emit_json};
 use crate::cli::LogArgs;
 use crate::commands::check::shown;
 use crate::config::Config;
 use crate::exit::Exit;
 use crate::git::Git;
 use crate::head::rev;
-use crate::history::{self, BadRange, Range};
+use crate::history::{self, BadRange, Depth};
 use crate::problem::{Level, Problem};
 
 #[derive(Serialize)]
@@ -42,19 +43,23 @@ fn as_shown<S: Serializer>(problems: &[Problem], serializer: S) -> Result<S::Ok,
 pub fn run(root: &Path, cfg: &Config, json: bool, args: &LogArgs) -> anyhow::Result<Exit> {
     let git = Git::new(root);
     let range = match (&args.range, args.all) {
-        (Some(range), _) => Range::Between(range.clone()),
-        (None, true) => Range::All,
+        (Some(range), _) => range.clone(),
+        (None, true) => "HEAD".to_owned(),
         (None, false) => {
             let (remote, branch) = (&cfg.sync.remote, &cfg.sync.branch);
             if rev(&git, &format!("refs/remotes/{remote}/{branch}"))?.is_none() {
                 eprintln!("{remote}/{branch} does not exist, fetch it, name a range or pass --all");
                 return Ok(Exit::Usage);
             }
-            Range::unpushed(cfg)
+            format!("{remote}/{branch}..HEAD")
         }
     };
-    let shown_range = range.to_string();
-    let checked = match history::check_range(&git, range, args.deep, cfg) {
+    let depth = if args.deep {
+        Depth::Tree
+    } else {
+        Depth::Scopes
+    };
+    let checked = match history::check_range(&git, &range, depth, cfg) {
         Ok(checked) => checked,
         Err(err) if err.is::<BadRange>() => {
             eprintln!("{err}");
@@ -83,28 +88,30 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &LogArgs) -> anyhow::Res
         commits,
     };
     if json {
-        println!("{}", serde_json::to_string(&report)?);
+        emit_json(&report)?;
     } else if checked.is_empty() {
-        println!("no commits in {shown_range}");
+        emit(&format!("no commits in {range}\n"))?;
     } else {
-        print_text(&report);
+        emit(&text(&report))?;
     }
     Ok(if errors > 0 { Exit::Failed } else { Exit::Ok })
 }
 
-fn print_text(report: &Report) {
+fn text(report: &Report) -> String {
+    let mut out = String::new();
     for found in &report.commits {
-        println!("{} {}", &found.sha[..8], found.subject);
+        out.push_str(&format!("{} {}\n", &found.sha[..8], found.subject));
         for problem in found.problems {
             let level = match problem.level {
                 Level::Error => "error",
                 Level::Warning => "warning",
             };
-            println!("  {level}: {problem}");
+            out.push_str(&format!("  {level}: {problem}\n"));
         }
     }
-    println!(
-        "{} commits checked, {} errors, {} warnings",
+    out.push_str(&format!(
+        "{} commits checked, {} errors, {} warnings\n",
         report.checked, report.errors, report.warnings
-    );
+    ));
+    out
 }

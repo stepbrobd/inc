@@ -35,6 +35,6 @@ retries = 3
 
 An entry joins its words with a bar, as in `fact_one.md`.
 
-Lines 15-18 of 21. More: cahier read global/notes.md#id or cahier read global/notes.md --lines A-B or cahier read global/notes.md --full
+Lines 15-18 of 21. More: cahier --root [..] read global/notes.md#id or cahier --root [..] read global/notes.md --lines A-B or cahier --root [..] read global/notes.md --full
 """
 stderr = ""

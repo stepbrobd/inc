@@ -16,8 +16,10 @@ use tantivy::{Searcher, TantivyDocument, Term};
 use super::SearchIndex;
 use super::schema::NO_STATUS;
 use super::words::{Word, words};
+use crate::cli::cahier;
 use crate::commands::read::WHOLE_BYTES;
 use crate::config::{Boost, Schema, SearchCfg};
+use crate::entry::HIDDEN;
 use crate::sections::slug;
 
 // weight of the parts of a word such as `alpha.retryLimit` next to the whole, the same in every field, since with the
@@ -29,8 +31,6 @@ const CLOSE_CHARS: usize = 4;
 
 // terms that stand for a word without a match
 const EXPANSIONS: usize = 20;
-
-const HIDDEN: [&str; 2] = ["stale", "superseded"];
 
 const STOP_WORDS: [&str; 57] = [
     "a", "an", "and", "are", "as", "at", "be", "been", "but", "by", "can", "did", "do", "does",
@@ -85,6 +85,8 @@ pub struct Found {
     pub hidden_entries: usize,
     /// Words that only entries left out hold
     pub only_hidden: Vec<String>,
+    /// Words that only entries outside the other filters hold
+    pub only_outside: Vec<String>,
     /// The words that nothing matches as they are
     pub expanded: Vec<Expanded>,
     /// Tags close to the words when none of them matches as it is
@@ -136,7 +138,9 @@ impl SearchIndex {
         if self.words(&q.text)?.is_empty() {
             let text = &q.text;
             let outline = match &q.within {
-                Some(path) if !is_dir(path) => format!(". For the outline: cahier read {path}"),
+                Some(path) if !is_dir(path) => {
+                    format!(". For the outline: {} read {path}", cahier())
+                }
                 _ => String::new(),
             };
             return Ok(Some(format!(
@@ -180,7 +184,7 @@ impl SearchIndex {
 
     /// The entries whose sections hold the most words of the query, the best first
     ///
-    /// A word that nothing below the filters holds stands for the terms close to it, see [`Expanded`].
+    /// A word that nothing in the wiki holds stands for the terms close to it, see [`Expanded`].
     pub fn find(&self, q: &FindQuery, cfg: &SearchCfg) -> anyhow::Result<Found> {
         let entry = q.within.as_deref().filter(|path| !is_dir(path));
         let words = self.words(&q.text)?;
@@ -190,7 +194,8 @@ impl SearchIndex {
         let hidden = self.filters(q, true);
         // the parts of a word weigh the same in every field
         let flat: Vec<_> = fields.iter().map(|&(field, _)| (field, PART)).collect();
-        let (mut clauses, mut expanded, mut only_hidden) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut clauses, mut expanded) = (Vec::new(), Vec::new());
+        let (mut only_hidden, mut only_outside) = (Vec::new(), Vec::new());
         // the hidden entries that hold every word so far
         let mut holders: Option<HashSet<String>> = None;
         for word in &words {
@@ -207,6 +212,10 @@ impl SearchIndex {
                     Some(holders) => &holders & &paths,
                     None => paths,
                 });
+            }
+            if !found && self.count(&[], whole.clone())? > 0 {
+                only_outside.push(word.to_string());
+                found = true;
             }
             let parts = self.parts(word)?;
             if found {
@@ -274,6 +283,7 @@ impl SearchIndex {
             matching_sections,
             hidden_entries: holders.map_or(0, |holders| holders.len()),
             only_hidden,
+            only_outside,
             expanded,
             suggestions,
         })
@@ -557,16 +567,17 @@ impl SearchIndex {
         // the best chunk for each command, as chunks of a section that prints whole have the same
         let mut places: Vec<(String, &TantivyDocument)> = Vec::new();
         for chunk in chunks {
+            let read = format!("{} read {path}", cahier());
             let more = match string(chunk, f.section_id) {
-                None => format!("cahier read {path}"),
+                None => read,
                 Some(id) if sizes.get(&id).is_none_or(|size| *size <= WHOLE_BYTES) => {
-                    format!("cahier read {path}#{id}")
+                    format!("{read}#{id}")
                 }
                 Some(_) => {
                     let start = number(chunk, f.start_line);
                     let body = string(chunk, f.body).unwrap_or_default();
                     let end = start + newlines(&body);
-                    format!("cahier read {path} --lines {start}-{end}")
+                    format!("{read} --lines {start}-{end}")
                 }
             };
             if places.iter().all(|(known, _)| *known != more) {

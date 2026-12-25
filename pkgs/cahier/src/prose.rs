@@ -2,7 +2,7 @@
 
 use std::sync::LazyLock;
 
-use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
+use pulldown_cmark::{Event, Parser, Tag};
 use regex::{Match, Regex};
 
 use crate::config::Prose;
@@ -85,18 +85,18 @@ fn around<'a>(text: &'a str, found: &Match) -> &'a str {
     trim(&text[start..end])
 }
 
-/// Whether each line of the markdown `body`, split at newlines, lies in a fenced code block, its fences included
-pub fn fenced(body: &str) -> Vec<bool> {
-    let mut fenced = vec![false; body.split('\n').count()];
+/// Whether each line of the markdown `body`, split at newlines, lies in a code block, the fences included
+pub fn code_lines(body: &str) -> Vec<bool> {
+    let mut code = vec![false; body.split('\n').count()];
     for (event, range) in Parser::new(body).into_offset_iter() {
-        if let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) = event {
+        if let Event::Start(Tag::CodeBlock(_)) = event {
             let line = |at: usize| body[..at].matches('\n').count();
-            // the range may end after the newline of the closing fence, which is not the next line's
+            // the range may end after the newline of the last line, which is not the next line's
             let last = line(range.end - usize::from(body[range.clone()].ends_with('\n')));
-            fenced[line(range.start)..=last].fill(true);
+            code[line(range.start)..=last].fill(true);
         }
     }
-    fenced
+    code
 }
 
 #[cfg(test)]
@@ -176,12 +176,12 @@ mod tests {
     }
 
     #[test]
-    fn fences_follow_commonmark() {
+    fn code_follows_commonmark() {
         let body = "a\n````text\n```\nb\n````\nc `x`\n\n- d\n\n  ~~~\n  e\n  ~~~\n- f\n\n```\ng";
         let inside: Vec<&str> = body
             .split('\n')
-            .zip(fenced(body))
-            .filter_map(|(line, fenced)| fenced.then_some(line))
+            .zip(code_lines(body))
+            .filter_map(|(line, code)| code.then_some(line))
             .collect();
         assert_eq!(
             inside,
@@ -189,7 +189,14 @@ mod tests {
                 "````text", "```", "b", "````", "  ~~~", "  e", "  ~~~", "```", "g"
             ]
         );
-        assert_eq!(fenced("```\na\n```\n"), [true, true, true, false]);
-        assert_eq!(fenced(""), [false]);
+        assert_eq!(code_lines("```\na\n```\n"), [true, true, true, false]);
+        // indented lines are code after a blank one, and not in a list or a paragraph
+        assert_eq!(
+            code_lines("a\n    b\n\n    c\n\n    d\n\n- e\n\n    f\n"),
+            [
+                false, false, false, true, true, true, false, false, false, false, false
+            ]
+        );
+        assert_eq!(code_lines(""), [false]);
     }
 }

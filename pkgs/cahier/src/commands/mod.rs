@@ -1,4 +1,9 @@
-//! One module per subcommand
+//! One module per subcommand, and how they print
+
+use std::io::{self, ErrorKind, Write};
+
+use anyhow::Context;
+use serde::Serialize;
 
 pub mod check;
 pub mod commit;
@@ -9,4 +14,19 @@ pub mod index;
 pub mod list;
 pub mod log;
 pub mod read;
+pub mod status;
+pub mod sync;
 pub mod tags;
+
+/// Writes `text` to stdout, where a reader that stops early, as `head` does, is no failure
+pub(crate) fn emit(text: &str) -> anyhow::Result<()> {
+    match io::stdout().lock().write_all(text.as_bytes()) {
+        Err(err) if err.kind() == ErrorKind::BrokenPipe => Ok(()),
+        other => other.context("Cannot write to stdout"),
+    }
+}
+
+/// Writes `value` as one line of JSON, like [`emit`]
+pub(crate) fn emit_json(value: &impl Serialize) -> anyhow::Result<()> {
+    emit(&(serde_json::to_string(value)? + "\n"))
+}

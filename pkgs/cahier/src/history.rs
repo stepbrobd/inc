@@ -21,31 +21,6 @@ const SHOWN: usize = 3;
 // the mode of the side of a change where the path is absent
 const ABSENT: &str = "000000";
 
-/// The commits [`check_range`] checks
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Range {
-    /// A revision range as git reads it, such as `A..B`
-    Between(String),
-    /// Every commit HEAD contains
-    All,
-}
-
-impl Range {
-    /// The commits of HEAD that the sync branch on the sync remote lacks, `<remote>/<branch>..HEAD`
-    pub fn unpushed(cfg: &Config) -> Range {
-        Range::Between(format!("{}/{}..HEAD", cfg.sync.remote, cfg.sync.branch))
-    }
-}
-
-impl fmt::Display for Range {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Range::Between(range) => f.write_str(range),
-            Range::All => f.write_str("HEAD"),
-        }
-    }
-}
-
 /// The error of [`check_range`] for a range git cannot list, a usage error
 #[derive(Debug)]
 pub struct BadRange(pub String);
@@ -58,6 +33,17 @@ impl fmt::Display for BadRange {
 
 impl std::error::Error for BadRange {}
 
+/// What [`check_range`] looks at
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Depth {
+    /// The commit without its scopes against the changed paths, which a replay can change
+    Commit,
+    /// The scopes as well
+    Scopes,
+    /// The entries of the tree as well
+    Tree,
+}
+
 /// A commit [`check_range`] checked
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckedCommit {
@@ -68,40 +54,24 @@ pub struct CheckedCommit {
     pub problems: Vec<Problem>,
 }
 
-/// The problems of the commit `sha`, see [`check_range`]
-pub fn check_commit(
-    git: &Git,
-    sha: &str,
-    deep: bool,
-    cfg: &Config,
-) -> anyhow::Result<Vec<Problem>> {
-    let checked = check_all(git, &[sha.to_owned()], deep, cfg)?
-        .pop()
-        .expect("one result per commit");
-    Ok(checked.problems)
-}
-
-/// The commits of `range`, oldest first, each with its problems
+/// The commits of `range`, a revision or a revision range as git reads it, oldest first, each with its problems
 ///
 /// A commit is checked for the problems of [`lint_message`], an author or committer other than the configured
 /// identity or a retired one before its date, a missing signature, where a `gpgsig` header counts and nothing is
 /// verified, more than one parent, scopes that name no changed path and changed paths no scope covers, and, as a
 /// warning, an llm author an entry lists that it did not list before, without a trailer. An entry that only moved to
 /// another path lists nothing new. The changes of a commit are those against its parent, every path for a root
-/// commit, and none for a merge. `deep` also runs [`crate::entry::check`] on its tree, without the generated index.
+/// commit, and none for a merge. [`Depth::Tree`] also runs [`crate::entry::check`] on its tree, without the generated
+/// index.
 ///
 /// The error is a [`BadRange`] when git cannot list `range`.
 pub fn check_range(
     git: &Git,
-    range: Range,
-    deep: bool,
+    range: &str,
+    depth: Depth,
     cfg: &Config,
 ) -> anyhow::Result<Vec<CheckedCommit>> {
-    let revision = match &range {
-        Range::Between(range) => range.as_str(),
-        Range::All => "HEAD",
-    };
-    let args = ["rev-list", "--reverse", "--end-of-options", revision, "--"];
+    let args = ["rev-list", "--reverse", "--end-of-options", range, "--"];
     let out = git.out(&args, Run::default())?;
     // git dies with 128, and a revision it cannot read is the likely reason here
     if out.code == 128 {
@@ -113,14 +83,14 @@ pub fn check_range(
         .lines()
         .map(str::to_owned)
         .collect();
-    check_all(git, &shas, deep, cfg)
+    check_all(git, &shas, depth, cfg)
 }
 
 // the problems of each of `shas`, with their changes from one diff-tree and their objects from one cat-file
 fn check_all(
     git: &Git,
     shas: &[String],
-    deep: bool,
+    depth: Depth,
     cfg: &Config,
 ) -> anyhow::Result<Vec<CheckedCommit>> {
     if shas.is_empty() {
@@ -149,7 +119,7 @@ fn check_all(
         diffs.len(),
         shas.len()
     );
-    let deep = if deep {
+    let deep = if depth == Depth::Tree {
         Some(Deep {
             checker: Checker::new(cfg)?,
             last: None,
@@ -162,6 +132,7 @@ fn check_all(
         git,
         cfg,
         objects: git.objects()?,
+        scopes: depth != Depth::Commit,
         deep,
     };
     diffs
@@ -178,6 +149,7 @@ struct Walk<'a> {
     git: &'a Git,
     cfg: &'a Config,
     objects: Objects,
+    scopes: bool,
     deep: Option<Deep<'a>>,
 }
 
@@ -226,6 +198,7 @@ impl Walk<'_> {
         }
         let files: Vec<String> = changes.iter().map(|change| change.path.clone()).collect();
         if let Some(scopes) = &lint.scopes
+            && self.scopes
             && !files.is_empty()
         {
             let errors = scope_errors(scopes, &files).into_iter();
@@ -302,6 +275,7 @@ impl Walk<'_> {
             cfg,
             objects,
             deep,
+            ..
         } = self;
         let Some(deep) = deep else {
             return Ok(Vec::new());

@@ -38,9 +38,9 @@ impl Snapshot {
     pub fn from_worktree(root: &Path, cfg: &Config) -> anyhow::Result<Snapshot> {
         let mut files = BTreeMap::new();
         for path in walk(root, cfg)? {
-            let abs = root.join(&path);
-            let bytes = fs::read(&abs).with_context(|| format!("Cannot read {}", abs.display()))?;
-            files.insert(path, bytes);
+            if let Some(bytes) = read(root, &path)? {
+                files.insert(path, bytes);
+            }
         }
         Ok(Snapshot { files })
     }
@@ -102,6 +102,16 @@ pub fn stat_worktree(root: &Path, cfg: &Config) -> anyhow::Result<Vec<Stat>> {
 }
 
 // `None` for a file that another session removed since the walk
+fn read(root: &Path, path: &str) -> anyhow::Result<Option<Vec<u8>>> {
+    let abs = root.join(path);
+    match fs::read(&abs) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err).with_context(|| format!("Cannot read {}", abs.display())),
+    }
+}
+
+// the same
 fn stat(root: &Path, path: String) -> anyhow::Result<Option<Stat>> {
     let abs = root.join(&path);
     let meta = match fs::symlink_metadata(&abs) {
@@ -157,7 +167,11 @@ fn visit(root: &Path, rel: &str, cfg: &Config, paths: &mut Vec<String>) -> anyho
     } else {
         root.join(rel)
     };
-    let entries = fs::read_dir(&dir).with_context(|| format!("Cannot list {}", dir.display()))?;
+    let entries = match fs::read_dir(&dir) {
+        // removed since its parent was listed
+        Err(err) if err.kind() == ErrorKind::NotFound && !rel.is_empty() => return Ok(()),
+        entries => entries.with_context(|| format!("Cannot list {}", dir.display()))?,
+    };
     for entry in entries {
         let entry = entry.with_context(|| format!("Cannot list {}", dir.display()))?;
         let path = child(rel, &entry.file_name())?;
@@ -360,8 +374,13 @@ mod tests {
     }
 
     #[test]
-    fn stat_skips_a_file_removed_since_the_walk() {
+    fn what_was_removed_since_the_walk_is_skipped() {
         let dir = worktree();
+        assert_eq!(read(dir.path(), "gone.md").unwrap(), None);
+        let mut paths = Vec::new();
+        visit(dir.path(), "gone", &config(), &mut paths).unwrap();
+        assert_eq!(paths, [""; 0]);
+        assert!(Snapshot::from_worktree(&dir.path().join("gone"), &config()).is_err());
         assert_eq!(stat(dir.path(), "gone.md".to_owned()).unwrap(), None);
     }
 

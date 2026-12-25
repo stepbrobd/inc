@@ -5,6 +5,7 @@ use std::path::Path;
 
 use anyhow::Context;
 
+use super::{emit, emit_json};
 use crate::cli::FindArgs;
 use crate::config::Config;
 use crate::exit::Exit;
@@ -65,12 +66,9 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &FindArgs) -> anyhow::Re
     }
     let found = index.find(&query, &cfg.search).context("Cannot search")?;
     if json {
-        println!("{}", serde_json::to_string(&found)?);
+        emit_json(&found)?;
     } else {
-        print!(
-            "{}",
-            render::find_text(&found, &query, cfg.search.max_bytes)
-        );
+        emit(&render::find_text(&found, &query, cfg.search.max_bytes))?;
     }
     Ok(Exit::Ok)
 }

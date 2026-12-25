@@ -9,7 +9,7 @@ stdout = """
 projects/alpha/old_attempts.md:15  Old attempts  [decision superseded 2026-01-05, 225 B]
   Old attempts
   The walrus protocol counted attempts on the server.
-  more: cahier read projects/alpha/old_attempts.md#old-attempts
+  more: cahier --root [..] read projects/alpha/old_attempts.md#old-attempts
 1 of 1 entries.
 """
 stderr = """

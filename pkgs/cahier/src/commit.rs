@@ -14,20 +14,23 @@ use anyhow::{Context, ensure};
 use serde::Serialize;
 
 use crate::atomic;
+use crate::cli::quote;
 use crate::config::{Commits, Config};
 use crate::entry::{self, trim};
 use crate::exit::Exit;
 use crate::fmt::format_markdown;
 use crate::git::{BATCH_LIMIT, Git, Run};
 use crate::head::{
-    Changes, Guard, Moved, Scratch, Staged, branch, change, entries, failure, line, mark, records,
-    rev, staged, unfinished,
+    Changes, Guard, Moved, Scratch, Staged, branch, change, entries, failure, hold, line, mark,
+    records, rev, staged, unfinished,
 };
-use crate::history::{check_commit, person, scope_errors};
+use crate::history::{person, scope_errors};
+use crate::lock::RepoLock;
 use crate::message::{harness_name, lint_message, model_id};
 use crate::problem::Level;
 use crate::prose;
 use crate::snapshot::{INDEX, Snapshot, Target, below, missing, wanted};
+use crate::sync::auto::Push;
 
 /// Builds after the first, each on what moved, before giving up
 const REBUILDS: usize = 3;
@@ -75,6 +78,9 @@ pub struct CommitResult {
     pub fixed: Vec<String>,
     pub warnings: Vec<String>,
     pub errors: Vec<String>,
+    /// What became of the push that follows, which [`run`] leaves to its caller
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push: Option<Push>,
 }
 
 /// Commits the named paths on top of HEAD as one checked and signed commit
@@ -88,7 +94,8 @@ pub struct CommitResult {
 /// The candidate is built and signed without a lock. A [`Guard`] is then held from the check that HEAD and the index
 /// entries of the committed paths are what it was built on until the formatted text is copied back, to files that
 /// still hold what was read. When one of them moved, the candidate is built again from the files as they are then,
-/// [`REBUILDS`] times at most. A session that points HEAD at another branch at the same commit in between gets the
+/// `REBUILDS` times at most, the last time with the repository locked, so that only plain git can get ahead of it once
+/// more. A session that points HEAD at another branch at the same commit in between gets the
 /// commit on that branch, with a warning.
 ///
 /// SIGINT, SIGTERM, SIGHUP and SIGQUIT take effect once the guard is gone. SIGKILL can leave git's `index.lock`, to be
@@ -193,7 +200,7 @@ fn commit(
     let Some(branch) = branch(git)? else {
         result
             .errors
-            .push("HEAD is detached, check out the branch first".to_owned());
+            .push("HEAD is detached. If you did not detach it, another session may be in the middle of a rebase, so leave it alone and commit once a branch is checked out".to_owned());
         return Ok(Exit::Failed);
     };
     let sparse = [
@@ -226,6 +233,17 @@ fn commit(
     };
     let before = std::mem::take(&mut result.warnings);
     for build in 0..=REBUILDS {
+        let held = if build == REBUILDS {
+            match hold(git)? {
+                Ok(lock) => Some(lock),
+                Err(busy) => {
+                    result.errors.push(busy);
+                    return Ok(Exit::Contention);
+                }
+            }
+        } else {
+            None
+        };
         let Some(head) = rev(git, "HEAD^{commit}")? else {
             result.errors.push(
                 "HEAD has no commit yet, make the first one with git and commit on top of it"
@@ -263,7 +281,7 @@ fn commit(
         if opts.dry_run {
             return Ok(Exit::Ok);
         }
-        match plan.publish(&candidate, result)? {
+        match plan.publish(&candidate, held, result)? {
             Published::Done(exit) => return Ok(exit),
             Published::Moved => {}
         }
@@ -388,6 +406,14 @@ impl Plan<'_> {
                 Ok(None) => return Ok(Err(format!("{arg} is outside the root"))),
                 Err(message) => return Ok(Err(message)),
             };
+            // git lists nothing of a worktree or another repository below the root
+            let own = |dir: &&Path| *dir != Path::new("") && root.join(dir).join(".git").exists();
+            if let Some(top) = Path::new(&path).ancestors().find(own) {
+                return Ok(Err(format!(
+                    "{arg} is in another checkout, pass --root {} to commit there",
+                    quote(&root.join(top).to_string_lossy())
+                )));
+            }
             if path == INDEX && !dir {
                 if removed {
                     named.insert(path);
@@ -553,10 +579,17 @@ impl Plan<'_> {
             .collect();
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         for (path, text) in entries {
-            let old = old
-                .bytes(path)
-                .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                .unwrap_or_default();
+            // a renamed entry is an old text at a new path
+            let renamed = || {
+                files
+                    .iter()
+                    .any(|from| old.bytes(from) == Some(text.as_bytes()))
+            };
+            let old = match old.bytes(path) {
+                Some(bytes) => std::str::from_utf8(bytes).unwrap_or_default(),
+                None if renamed() => text,
+                None => "",
+            };
             self.review_entry(path, text, old, &seen, &today, out);
         }
         Ok(())
@@ -585,7 +618,7 @@ impl Plan<'_> {
             .authors
             .iter()
             .map(String::as_str)
-            .filter(|author| self.cfg.schema.patterns.model_author.is_match(author))
+            .filter(|author| self.cfg.schema.is_llm_author(author))
             .collect();
         let added: Vec<&str> = models
             .iter()
@@ -616,8 +649,8 @@ impl Plan<'_> {
                 entry.updated
             ));
         }
-        for (line, fenced) in body.split('\n').zip(prose::fenced(body)) {
-            if fenced || trim(line).is_empty() || seen.contains(trim(line)) {
+        for (line, code) in body.split('\n').zip(prose::code_lines(body)) {
+            if code || trim(line).is_empty() || seen.contains(trim(line)) {
                 continue;
             }
             for warning in prose::warnings(line, &self.cfg.prose) {
@@ -630,6 +663,7 @@ impl Plan<'_> {
     fn publish(
         &self,
         candidate: &Candidate,
+        held: Option<RepoLock>,
         result: &mut CommitResult,
     ) -> anyhow::Result<Published> {
         let run = Run {
@@ -644,7 +678,11 @@ impl Plan<'_> {
         }
         let sha = line(String::from_utf8(made.stdout)?);
 
-        let guard = match Guard::acquire(self.git)? {
+        let guard = match held {
+            Some(lock) => Guard::with(self.git, lock)?,
+            None => Guard::acquire(self.git)?,
+        };
+        let guard = match guard {
             Ok(guard) => guard,
             Err(busy) => {
                 result.errors.push(busy);
@@ -688,7 +726,7 @@ impl Plan<'_> {
         // from here on the commit is there, and every failure is reported beside its id
         result.sha = Some(sha.clone());
         for (path, (raw, text)) in &candidate.reformatted {
-            match copy_back(&self.root.join(path), raw, text) {
+            match atomic::replace(&self.root.join(path), raw, text.as_bytes()) {
                 Ok(true) => {}
                 Ok(false) => result.warnings.push(format!(
                     "{path} changed while the commit was made, the file keeps its newer content"
@@ -704,18 +742,6 @@ impl Plan<'_> {
                 "another branch was checked out while committing, the commit is on {}",
                 now.as_deref().unwrap_or("a detached HEAD")
             )),
-            Err(err) => result.errors.push(format!("after commit: {err:#}")),
-        }
-        match check_commit(self.git, &sha, false, self.cfg) {
-            Ok(problems) => {
-                for problem in problems {
-                    let found = format!("after commit: {problem}");
-                    match problem.level {
-                        Level::Error => result.errors.push(found),
-                        Level::Warning => result.warnings.push(found),
-                    }
-                }
-            }
             Err(err) => result.errors.push(format!("after commit: {err:#}")),
         }
         Ok(Published::Done(if result.errors.is_empty() {
@@ -757,27 +783,6 @@ fn changed(git: &Git, from: &str, to: &str) -> anyhow::Result<Vec<String>> {
     ];
     let out = git.ok_bytes(&args, Run::default())?;
     Ok(records(&out)?.into_iter().map(str::to_owned).collect())
-}
-
-/// Writes `text` over the file at `path` when it still holds `raw`, and returns whether the file has `text`
-///
-/// The comparison comes after the new content is on the disk, right before the rename. An edit saved between those two
-/// calls is lost.
-fn copy_back(path: &Path, raw: &[u8], text: &str) -> anyhow::Result<bool> {
-    let now = || match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => fs::read(path)
-            .map(Some)
-            .with_context(|| format!("Cannot read {}", path.display())),
-        Ok(_) => Ok(None),
-        Err(err) if missing(&err) => Ok(None),
-        Err(err) => Err(err).with_context(|| format!("Cannot stat {}", path.display())),
-    };
-    if now()?.as_deref() == Some(raw)
-        && atomic::write_if(path, text.as_bytes(), || Ok(now()?.as_deref() == Some(raw)))?
-    {
-        return Ok(true);
-    }
-    Ok(now()?.as_deref() == Some(text.as_bytes()))
 }
 
 // reports an author or committer other than the configured identity, before a commit carries it

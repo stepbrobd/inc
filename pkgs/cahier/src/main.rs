@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use cahier::cli::{Cli, Command};
+use cahier::cli::{Cli, Command, carry_root};
 use cahier::commands;
 use cahier::config::{self, Config};
 use cahier::exit::Exit;
@@ -28,7 +28,8 @@ fn main() -> ExitCode {
         Command::List(args) => commands::list::run(&root, &config, cli.json, args),
         Command::Tags(args) => commands::tags::run(&root, &config, cli.json, args),
         Command::Read(args) => commands::read::run(&root, &config, cli.json, args),
-        Command::Sync(_) | Command::Status => Ok(not_implemented()),
+        Command::Sync(args) => commands::sync::run(&root, &config, cli.json, args),
+        Command::Status => commands::status::run(&root, &config, cli.json),
     };
     // an error is a check that could not run, which fails like a failed one
     match result {
@@ -41,12 +42,10 @@ fn main() -> ExitCode {
 }
 
 fn load_config(cli: &Cli) -> anyhow::Result<(PathBuf, Config)> {
+    if let Some(root) = &cli.root {
+        carry_root(root)?;
+    }
     let root = config::root(cli.root.as_deref())?;
     let config = Config::load(&root)?;
     Ok((root, config))
-}
-
-fn not_implemented() -> Exit {
-    eprintln!("Not implemented yet");
-    Exit::Failed
 }

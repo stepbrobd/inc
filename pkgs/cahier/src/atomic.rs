@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 
+use crate::snapshot::missing;
+
 // names tried for the temporary file before giving up
 const ATTEMPTS: u32 = 100;
 
@@ -68,6 +70,25 @@ pub fn write_if(
         Ok(_) if !left.is_empty() => bail!(left),
         done => done,
     }
+}
+
+/// Writes `new` over the file at `path` when it still holds `old`, and returns whether the file has `new`
+///
+/// An edit saved between the last comparison and the rename right after it is lost.
+pub fn replace(path: &Path, old: &[u8], new: &[u8]) -> anyhow::Result<bool> {
+    let now = || match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => fs::read(path)
+            .map(Some)
+            .with_context(|| format!("Cannot read {}", path.display())),
+        Ok(_) => Ok(None),
+        Err(err) if missing(&err) => Ok(None),
+        Err(err) => Err(err).with_context(|| format!("Cannot stat {}", path.display())),
+    };
+    if now()?.as_deref() == Some(old) && write_if(path, new, || Ok(now()?.as_deref() == Some(old)))?
+    {
+        return Ok(true);
+    }
+    Ok(now()?.as_deref() == Some(new))
 }
 
 /// `err`, preceded by the paths in `done` when there are any, for a failure after some files were written

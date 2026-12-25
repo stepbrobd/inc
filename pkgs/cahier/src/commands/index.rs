@@ -8,6 +8,7 @@ use anyhow::Context;
 use serde::Serialize;
 
 use super::check::{self, Shown};
+use super::{emit, emit_json};
 use crate::atomic;
 use crate::cli::IndexArgs;
 use crate::config::Config;
@@ -50,15 +51,15 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &IndexArgs) -> anyhow::R
                 entries: checked.entries.len(),
                 problems: check::shown(&checked.problems),
             };
-            println!("{}", serde_json::to_string(&refused)?);
+            emit_json(&refused)?;
         } else {
-            check::print_text(&checked);
+            check::print_text(&checked)?;
         }
         return Ok(Exit::Failed);
     }
     let rendered = index::render(&checked.entries, &cfg.schema.kinds);
     if stdout {
-        print!("{rendered}");
+        emit(&rendered)?;
         return Ok(Exit::Ok);
     }
     let path: PathBuf = args.output.clone().unwrap_or_else(|| root.join(INDEX));
@@ -78,9 +79,13 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &IndexArgs) -> anyhow::R
             path: &shown,
             changed,
         };
-        println!("{}", serde_json::to_string(&written)?);
+        emit_json(&written)?;
     } else {
-        println!("{} entries indexed in {}", counts.entries, path.display());
+        emit(&format!(
+            "{} entries indexed in {}\n",
+            counts.entries,
+            path.display()
+        ))?;
     }
     Ok(Exit::Ok)
 }

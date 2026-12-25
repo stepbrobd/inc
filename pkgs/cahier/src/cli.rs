@@ -1,6 +1,36 @@
-use std::path::PathBuf;
+use std::path::{self, Path, PathBuf};
+use std::sync::OnceLock;
 
 use clap::{Args, Parser, Subcommand};
+
+/// The root the caller gave with `--root`
+static ROOT: OnceLock<String> = OnceLock::new();
+
+/// Makes every command printed from now on read `root`, from whatever directory it is run in
+pub fn carry_root(root: &Path) -> anyhow::Result<()> {
+    let root = path::absolute(root)?;
+    // the first call counts, and `main` makes the only one
+    let _ = ROOT.set(quote(&root.to_string_lossy()));
+    Ok(())
+}
+
+/// The start of a command to print
+pub(crate) fn cahier() -> String {
+    match ROOT.get() {
+        Some(root) => format!("cahier --root {root}"),
+        None => "cahier".to_owned(),
+    }
+}
+
+/// `arg` as one word of a shell
+pub(crate) fn quote(arg: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-=:@%+,".contains(c);
+    if !arg.is_empty() && arg.chars().all(plain) {
+        arg.to_owned()
+    } else {
+        format!("'{}'", arg.replace('\'', "'\\''"))
+    }
+}
 
 /// Check, search and sync a markdown wiki
 #[derive(Debug, Parser)]
@@ -10,7 +40,7 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "PATH", display_order = 100)]
     pub root: Option<PathBuf>,
 
-    /// Print JSON, which has no byte limit
+    /// Print JSON
     #[arg(long, global = true, display_order = 101)]
     pub json: bool,
 
@@ -217,12 +247,30 @@ pub struct ListArgs {
     /// Only entries updated on or after this date, as YYYY-MM-DD
     #[arg(long, value_name = "DATE")]
     pub since: Option<String>,
+
+    #[command(flatten)]
+    pub page: PageArgs,
+}
+
+/// Which part of a listing to print
+#[derive(Debug, Default, Args)]
+pub struct PageArgs {
+    /// Rows to skip, to continue a cut result
+    #[arg(long, default_value_t = 0)]
+    pub offset: usize,
+
+    /// Print every row, for a pipe
+    #[arg(long, conflicts_with = "offset")]
+    pub all: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct TagsArgs {
     /// Only tags that start with this prefix
     pub prefix: Option<String>,
+
+    #[command(flatten)]
+    pub page: PageArgs,
 }
 
 #[derive(Debug, Args)]
@@ -236,8 +284,12 @@ pub struct SyncArgs {
     pub quiet: bool,
 
     /// Take FILE as the result for the conflicting PATH, an empty FILE for a deletion, repeatable
-    #[arg(long = "take", value_name = "PATH=FILE", value_parser = parse_take)]
+    #[arg(long = "take", value_name = "PATH=FILE", value_parser = parse_take, requires = "onto")]
     pub takes: Vec<(String, Option<PathBuf>)>,
+
+    /// The commit of the remote that the files given with --take were merged with, as the conflict prints it
+    #[arg(long, value_name = "COMMIT", requires = "takes")]
+    pub onto: Option<String>,
 
     /// Replay local commits onto history that was rewritten on the remote
     #[arg(long)]
@@ -378,6 +430,8 @@ mod tests {
             "global/notes.md=/tmp/one",
             "--take",
             "global/notes.md=",
+            "--onto",
+            "0123abcd",
             "--mirror",
             "--quiet",
         ])
@@ -395,7 +449,13 @@ mod tests {
                 ("global/notes.md".to_owned(), None),
             ]
         );
+        assert_eq!(args.onto.as_deref(), Some("0123abcd"));
         assert!(args.mirror && args.quiet && !args.adopt);
+        // neither means anything without the other
+        for args in [["--take", "global/notes.md="], ["--onto", "0123abcd"]] {
+            let err = parse(&[&["sync"], &args[..]].concat()).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
+        }
     }
 
     #[test]

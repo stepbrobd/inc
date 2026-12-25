@@ -544,6 +544,37 @@ fn racing_commits_both_land() {
     assert_eq!(status(&repo), "");
 }
 
+// each round of six candidates on one HEAD lets a single one land, so some lose three times
+#[test]
+fn many_commits_at_once_all_land() {
+    let repo = wiki();
+    let base = head(&repo);
+    let paths: Vec<String> = (0..6)
+        .map(|i| format!("projects/alpha/commit_{i}.md"))
+        .collect();
+    for path in &paths {
+        add(&repo, path);
+    }
+    // the signers of a round, 6, 5 and then 4 of them, wait for each other
+    before_signing(
+        &repo,
+        "count() { ls .git | grep -c '^signer-'; }
+: > .git/signer-$$\nn=0
+for all in 6 11 15; do [ \"$(count)\" -gt $all ] || break; done
+while [ \"$(count)\" -lt $all ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n+1)); done",
+    );
+    let children: Vec<_> = paths
+        .iter()
+        .map(|path| repo.start(&args(SUBJECT, &[path])))
+        .collect();
+    for child in children {
+        expect(&child.wait_with_output().unwrap(), 0, "committed");
+    }
+    let range = format!("{base}..HEAD");
+    assert_eq!(repo.git(&["rev-list", "--count", &range]).trim_end(), "6");
+    assert_eq!(status(&repo), "");
+}
+
 #[test]
 fn moved_head_is_built_on() {
     let repo = wiki();
@@ -1044,7 +1075,7 @@ fn a_merge_started_while_signing_is_noticed() {
             )),
         );
         let out = commit(&repo, SUBJECT, &[named]);
-        expect(&out, 1, "a merge is in progress");
+        expect(&out, 1, "a merge is in progress. If you did not start it");
         assert_eq!(head(&repo), before);
         assert_eq!(repo.git(&["ls-files", "-u"]).lines().count(), 3, "{named}");
         assert!(repo.read(TEST).contains("Side work."));
@@ -1069,7 +1100,7 @@ fn an_unmerged_index_is_refused() {
         .out(&["stash", "pop"], Default::default())
         .unwrap();
     add(&repo, OTHER);
-    let message = format!("{TEST} is unmerged in the index");
+    let message = format!("{TEST} is unmerged in the index. If");
     expect(&commit(&repo, SUBJECT, &[OTHER]), 1, &message);
 }
 
@@ -1175,6 +1206,16 @@ fn a_rename_as_two_paths() {
     expect(&commit(&repo, SUBJECT, &[TEST, OTHER]), 0, "committed");
     assert_eq!(committed_files(&repo), [OTHER, TEST]);
     assert_eq!(status(&repo), "");
+}
+
+#[test]
+fn a_rename_by_hand_adds_no_llm_author() {
+    let repo = wiki();
+    add(&repo, TEST);
+    repo.commit_all("projects/alpha: add a test");
+    fs::rename(repo.path().join(TEST), repo.path().join(OTHER)).unwrap();
+    let by_hand = ["commit", "--manual", "-m", SUBJECT, TEST, OTHER];
+    expect(&repo.cahier(&by_hand), 0, "committed");
 }
 
 #[test]
@@ -1315,12 +1356,36 @@ fn in_a_linked_worktree() {
     assert!(repo.path().join(".git/cahier.lock").is_file());
 }
 
+// a session in a worktree below the root names its files there
+#[test]
+fn a_path_in_a_worktree_below_the_root_names_it() {
+    let repo = wiki();
+    let before = head(&repo);
+    let nested = repo.path().join(".claude/worktrees/x");
+    let path = nested.to_str().unwrap();
+    repo.git(&["worktree", "add", "-q", "-b", "side", path]);
+    let file = nested.join(TEST);
+    fs::write(&file, entry(TEST, &today(), "Another text.")).unwrap();
+    for named in [TEST, "projects/alpha"] {
+        let args = args(SUBJECT, &["--root", repo.path().to_str().unwrap(), named]);
+        let out = repo.cahier_in(&nested, &args);
+        expect(&out, 2, "is in another checkout, pass --root ");
+    }
+    assert_eq!(head(&repo), before);
+    let args = args(SUBJECT, &["--root", path, TEST]);
+    expect(&repo.cahier_in(&nested, &args), 0, "committed");
+}
+
 #[test]
 fn a_detached_head_is_refused() {
     let repo = wiki();
     add(&repo, TEST);
     repo.git(&["checkout", "-q", "--detach"]);
-    expect(&commit(&repo, SUBJECT, &[TEST]), 1, "HEAD is detached");
+    expect(
+        &commit(&repo, SUBJECT, &[TEST]),
+        1,
+        "HEAD is detached. If you did not detach it",
+    );
 }
 
 #[test]
@@ -1341,7 +1406,7 @@ fn a_merge_in_progress_is_refused() {
     add(&repo, TEST);
     let staged = index(&repo);
     let out = commit(&repo, SUBJECT, &[TEST]);
-    expect(&out, 1, "a merge is in progress");
+    expect(&out, 1, "a merge is in progress. If you did not start it");
     assert_eq!(index(&repo), staged);
 }
 
@@ -1364,6 +1429,7 @@ fn json_has_the_result() {
             "fixed": [],
             "warnings": [],
             "errors": [],
+            "push": {"ok": false, "note": "Not pushed, automatic sync is off"},
         })
     );
     let out = repo.cahier(&["commit", "--json", "-m", SUBJECT, TEST]);

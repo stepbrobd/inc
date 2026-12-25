@@ -1,3 +1,11 @@
+/// `eprintln` for the whole crate, where a reader of stderr that stopped early is no failure
+macro_rules! eprintln {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 pub mod atomic;
 pub mod cli;
 pub mod commands;
@@ -18,3 +26,4 @@ pub mod render;
 pub mod search;
 pub mod sections;
 pub mod snapshot;
+pub mod sync;

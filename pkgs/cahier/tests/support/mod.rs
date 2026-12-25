@@ -243,6 +243,14 @@ impl TestRepo {
         path
     }
 
+    /// Runs the program at `path` like [`TestRepo::cahier_env`]
+    pub fn exec(&self, path: &Path, env: &[(&str, &str)]) -> Output {
+        self.command(path)
+            .envs(env.iter().copied())
+            .output()
+            .unwrap()
+    }
+
     /// Reads `path` below the root
     pub fn read(&self, path: &str) -> String {
         fs::read_to_string(self.root.join(path)).unwrap()

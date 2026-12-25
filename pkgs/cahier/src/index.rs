@@ -196,8 +196,6 @@ mod tests {
             created: "2026-01-01".to_owned(),
             updated: "2026-01-02".to_owned(),
             status: None,
-            bytes: 0,
-            lines: 0,
         }
     }
 

@@ -9,18 +9,18 @@ stdout = """
 projects/beta/lamps.md:29  Lamp manual  [howto active 2026-01-08, 380 B]
   Repair
   Send a broken lantern back.
-  more: cahier read projects/beta/lamps.md#repair
+  more: cahier --root [..] read projects/beta/lamps.md#repair
   Every lantern has a number on its base.
-  more: cahier read projects/beta/lamps.md#top
+  more: cahier --root [..] read projects/beta/lamps.md#top
   Lighting
   Turn the lantern on with the switch.
-  more: cahier read projects/beta/lamps.md#lighting
+  more: cahier --root [..] read projects/beta/lamps.md#lighting
   Cleaning
   Wipe the lantern with a dry cloth.
-  more: cahier read projects/beta/lamps.md#cleaning
+  more: cahier --root [..] read projects/beta/lamps.md#cleaning
   Storage
   Keep the lantern out of the rain.
-  more: cahier read projects/beta/lamps.md#storage
+  more: cahier --root [..] read projects/beta/lamps.md#storage
 5 of 5 sections.
 """
 stderr = """

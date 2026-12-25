@@ -5,6 +5,7 @@ use std::path::Path;
 use anyhow::Context;
 use serde::Serialize;
 
+use super::{emit, emit_json};
 use crate::atomic;
 use crate::cli::CheckArgs;
 use crate::config::Config;
@@ -22,6 +23,9 @@ struct Report<'a> {
     fixed: Option<&'a [String]>,
 }
 
+/// Why a file that somebody saved after it was read is not rewritten
+pub(crate) const EDITED: &str = "left as it is, it changed in the meantime, run the command again";
+
 /// A problem as the JSON output of a command shows it
 #[derive(Serialize)]
 pub(crate) struct Shown<'a> {
@@ -36,7 +40,8 @@ pub(crate) struct Shown<'a> {
 /// output is one object on stdout in either case.
 pub fn run(root: &Path, cfg: &Config, json: bool, args: &CheckArgs) -> anyhow::Result<Exit> {
     let fixed = if args.fix_spelling {
-        Some(fix_spelling(root, cfg, json)?)
+        let snapshot = Snapshot::from_worktree(root, cfg)?;
+        Some(fix_spelling(root, &snapshot, cfg, json)?)
     } else {
         None
     };
@@ -47,9 +52,9 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &CheckArgs) -> anyhow::R
             problems: shown(&checked.problems),
             fixed: fixed.as_deref(),
         };
-        println!("{}", serde_json::to_string(&report)?);
+        emit_json(&report)?;
     } else {
-        print_text(&checked);
+        print_text(&checked)?;
     }
     Ok(outcome(&checked.problems))
 }
@@ -67,15 +72,16 @@ pub(crate) fn shown(problems: &[Problem]) -> Vec<Shown<'_>> {
 }
 
 /// Prints each problem and their count to stderr, or the count of entries to stdout when there is none
-pub(crate) fn print_text(checked: &Checked) {
+pub(crate) fn print_text(checked: &Checked) -> anyhow::Result<()> {
     if checked.problems.is_empty() {
-        println!("{} entries ok", checked.entries.len());
+        return emit(&format!("{} entries ok\n", checked.entries.len()));
     } else {
         for problem in &checked.problems {
             eprintln!("{problem}");
         }
         eprintln!("{} problems", checked.problems.len());
     }
+    Ok(())
 }
 
 /// Fails when one of `problems` is an error, warnings alone pass
@@ -87,12 +93,18 @@ pub(crate) fn outcome(problems: &[Problem]) -> Exit {
     }
 }
 
-// rewrites every entry whose spelling changes, in the order of check, and returns their paths
-fn fix_spelling(root: &Path, cfg: &Config, json: bool) -> anyhow::Result<Vec<String>> {
+// rewrites every entry of `snapshot` whose spelling changes, in the order of check, and returns their paths
+//
+// an entry that was edited since the snapshot keeps the edit
+fn fix_spelling(
+    root: &Path,
+    snapshot: &Snapshot,
+    cfg: &Config,
+    json: bool,
+) -> anyhow::Result<Vec<String>> {
     let spelling = Spelling::new(&cfg.prose)?;
-    let snapshot = Snapshot::from_worktree(root, cfg)?;
     let mut fixed = Vec::new();
-    for path in entry::paths(&snapshot) {
+    for path in snapshot.paths() {
         let bytes = snapshot
             .bytes(path)
             .with_context(|| format!("The snapshot lists {path} without its bytes"))?;
@@ -104,10 +116,14 @@ fn fix_spelling(root: &Path, cfg: &Config, json: bool) -> anyhow::Result<Vec<Str
         let lines: Vec<&str> = text.split('\n').collect();
         let new = spelling.fix_lines(&lines).join("\n");
         if new != text {
-            atomic::write(&root.join(path), new.as_bytes())
-                .map_err(|err| atomic::after(err, &fixed))?;
+            if !atomic::replace(&root.join(path), bytes, new.as_bytes())
+                .map_err(|err| atomic::after(err, &fixed))?
+            {
+                eprintln!("{path}: {EDITED}");
+                continue;
+            }
             if !json {
-                println!("spelling fixed in {path}");
+                emit(&format!("spelling fixed in {path}\n"))?;
             }
             fixed.push(path.to_owned());
         }
@@ -126,6 +142,27 @@ mod tests {
             msg: "a finding".to_owned(),
             fixable: false,
         }
+    }
+
+    #[test]
+    fn an_edit_since_the_snapshot_is_kept() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let cfg = Config::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wiki"))
+            .unwrap();
+        let british = ["whil", "st"].concat();
+        for name in ["a.md", "b.md"] {
+            std::fs::write(dir.path().join(name), format!("{british}\n")).unwrap();
+        }
+        let snapshot = Snapshot::from_worktree(dir.path(), &cfg).unwrap();
+        let edited = format!("{british}\nedit\n");
+        std::fs::write(dir.path().join("a.md"), &edited).unwrap();
+        assert_eq!(
+            fix_spelling(dir.path(), &snapshot, &cfg, true).unwrap(),
+            ["b.md"]
+        );
+        let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+        assert_eq!(read("a.md"), edited);
+        assert_eq!(read("b.md"), "while\n");
     }
 
     #[test]

@@ -7,15 +7,17 @@ use std::path::Path;
 use anyhow::{Context as _, bail};
 use serde::Serialize;
 
-use super::list::{Filter, Row, emit, entries, known};
+use super::emit;
+use super::list::{Filter, Row, entries, known};
 use super::read::{self, Item};
-use crate::cli::ContextArgs;
+use crate::cli::{ContextArgs, cahier};
 use crate::config::Config;
 use crate::entry::{Entry, frontmatter, trim};
 use crate::exit::Exit;
 use crate::git::{Git, Run};
 use crate::sections;
 use crate::snapshot::Snapshot;
+use crate::sync::auto;
 
 /// Bytes of the whole output
 const BUDGET: usize = 8192;
@@ -26,11 +28,7 @@ const RECENT: usize = 10;
 /// Bytes of a first paragraph, past which it is cut
 const PARAGRAPH: usize = 2048;
 
-const SYNC: &str = "not run yet";
-
 const NO_CARD: &str = "No project card for this directory";
-
-const GLOBAL_MORE: &str = "cahier list | grep '^global/'";
 
 const PREFERENCE: &str = "preference";
 
@@ -143,7 +141,10 @@ impl<T> Cut for Part<T> {
 /// note and the global entries. A project argument without a card is a usage error. Past the budget the longest list
 /// loses its last item until the output fits, and a cut list ends with the command that shows the rest. The JSON
 /// output is one object with the same parts, fitted to the budget the same way.
+///
+/// The sync comes first, see [`auto::line`], since it may bring newer entries.
 pub fn run(root: &Path, cfg: &Config, json: bool, args: &ContextArgs) -> anyhow::Result<Exit> {
+    let sync = auto::line(&Git::new(root), root, cfg);
     let snapshot = Snapshot::from_worktree(root, cfg)?;
     let has = |path: &str| snapshot.bytes(path).is_some();
     if let Some(name) = &args.project
@@ -187,13 +188,13 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &ContextArgs) -> anyhow:
     // stable, so each group keeps its path order, and a cut takes the other kinds first
     global.sort_by_key(|entry| entry.kind != PREFERENCE);
     let mut context = Context {
-        sync: SYNC,
+        sync: &sync,
         note: project.is_none().then_some(NO_CARD),
         project,
         global: Part::new(
             global.into_iter().map(named).collect(),
             usize::MAX,
-            GLOBAL_MORE.to_owned(),
+            format!("{} list --all | grep '^global/'", cahier()),
         ),
     };
     let out = fit(&mut context, |context| {
@@ -337,7 +338,7 @@ fn project<'a>(
         .filter(|entry| !is_card(entry) && !is_preference(entry))
         .collect();
     newest_first(&mut recent);
-    let list = format!("cahier list -p {name}");
+    let list = format!("{} list -p {name}", cahier());
     Project {
         name,
         card,
@@ -345,7 +346,7 @@ fn project<'a>(
         components: Part::new(
             components,
             usize::MAX,
-            format!("{list} | grep '/readme.md '"),
+            format!("{list} --all | grep '/readme.md '"),
         ),
         preferences: Part::new(
             preferences,
@@ -633,7 +634,7 @@ mod tests {
             outline: Part::new(headings, usize::MAX, String::new()),
         };
         Context {
-            sync: SYNC,
+            sync: "ok",
             note: None,
             project: Some(Project {
                 name: "alpha",
@@ -644,7 +645,7 @@ mod tests {
                 counts: Vec::new(),
                 recent: Part::new(Vec::new(), RECENT, String::new()),
             }),
-            global: part(global, GLOBAL_MORE),
+            global: part(global, "the rest"),
         }
     }
 
@@ -710,7 +711,7 @@ mod tests {
         assert!(!text.contains("Preferences"), "{text}");
         assert!(text.contains("Recently updated: none\n"), "{text}");
         assert!(
-            text.ends_with("Global:\n3 more entries: cahier list | grep '^global/'\n"),
+            text.ends_with("Global:\n3 more entries: the rest\n"),
             "{text}"
         );
     }
@@ -729,8 +730,6 @@ mod tests {
             created: created.to_owned(),
             updated: updated.to_owned(),
             status: None,
-            bytes: 0,
-            lines: 0,
         };
         let entries = [
             entry("b.md", "2026-01-01", "2026-01-05"),

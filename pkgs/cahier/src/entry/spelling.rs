@@ -1,4 +1,4 @@
-//! British spellings rewritten the American way, outside code spans, URLs and fenced blocks
+//! British spellings rewritten the American way, outside code, URLs and link targets
 
 use std::borrow::Cow;
 
@@ -7,6 +7,7 @@ use regex::{Captures, Regex, RegexSet};
 
 use super::SPACE_CLASS;
 use crate::config::{self, Prose};
+use crate::prose::code_lines;
 
 /// The spelling rewrites of a configuration, ready to apply to lines
 #[derive(Debug, Clone)]
@@ -14,10 +15,8 @@ pub struct Spelling {
     rules: Vec<config::Spelling>,
     /// The patterns of `rules` in one set, which finds the rules that match a text in one pass
     any: RegexSet,
-    /// Code spans and URLs, whose text stays as it is
+    /// Code spans, link targets and URLs, whose text stays as it is
     kept: Regex,
-    /// A line that opens or closes a fenced block
-    fence: Regex,
 }
 
 impl Spelling {
@@ -28,30 +27,22 @@ impl Spelling {
         Ok(Spelling {
             rules: prose.spelling.clone(),
             any,
-            kept: Regex::new(&format!("`[^`]*`|https?://[^{SPACE_CLASS}]+"))?,
-            fence: Regex::new(&format!("^[{SPACE_CLASS}]*(```|~~~)"))?,
+            kept: Regex::new(&format!(r"`[^`]*`|\]\([^)]*\)|https?://[^{SPACE_CLASS}]+"))?,
         })
     }
 
-    /// `lines` with every rewrite applied outside code spans, URLs and fenced blocks
-    ///
-    /// A line that starts with three backticks or three tildes after whitespace stays as it is and opens a block, or
-    /// closes the open one whatever marker opened it.
+    /// `lines` of a markdown text with every rewrite applied outside code, URLs and link targets
     pub fn fix_lines(&self, lines: &[&str]) -> Vec<String> {
-        let mut fenced = false;
-        lines
-            .iter()
-            .map(|line| {
-                if self.fence.is_match(line) {
-                    fenced = !fenced;
-                    (*line).to_owned()
-                } else if fenced {
-                    (*line).to_owned()
-                } else {
-                    self.fix_line(line)
+        let mut fixed: Vec<String> = lines.iter().map(|line| self.fix_line(line)).collect();
+        // few texts change, and the parser is asked for those alone
+        if fixed.iter().zip(lines).any(|(fixed, line)| fixed != line) {
+            for (at, code) in code_lines(&lines.join("\n")).into_iter().enumerate() {
+                if code {
+                    fixed[at] = lines[at].to_owned();
                 }
-            })
-            .collect()
+            }
+        }
+        fixed
     }
 
     fn fix_line(&self, line: &str) -> String {

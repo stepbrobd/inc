@@ -156,19 +156,29 @@ pub enum Moved {
     Refused(String),
 }
 
+/// Keeps other cahier processes from moving the branch until the drop, while git commands go on
+pub fn hold(git: &Git) -> anyhow::Result<Result<RepoLock, String>> {
+    match RepoLock::acquire(&git.common_dir()?, LOCK_WAIT) {
+        Ok(lock) => Ok(Ok(lock)),
+        Err(LockError::Busy) => Ok(Err(
+            "another cahier process holds the repository, try again".to_owned(),
+        )),
+        Err(LockError::Io(err)) => Err(err).context("Cannot lock the repository"),
+    }
+}
+
 impl Guard {
     /// Takes the locks of the worktree `git` runs in, or returns the message for a caller that has to try again
     pub fn acquire(git: &Git) -> anyhow::Result<Result<Guard, String>> {
+        match hold(git)? {
+            Ok(lock) => Guard::with(git, lock),
+            Err(busy) => Ok(Err(busy)),
+        }
+    }
+
+    /// The same for a caller that [`hold`]s the repository already
+    pub fn with(git: &Git, repo_lock: RepoLock) -> anyhow::Result<Result<Guard, String>> {
         let index = git.git_dir()?.join("index");
-        let repo_lock = match RepoLock::acquire(&git.common_dir()?, LOCK_WAIT) {
-            Ok(lock) => lock,
-            Err(LockError::Busy) => {
-                return Ok(Err(
-                    "another cahier process holds the repository, try again".to_owned(),
-                ));
-            }
-            Err(LockError::Io(err)) => return Err(err).context("Cannot lock the repository"),
-        };
         let (deferred, index_lock) = match IndexLock::acquire(&index, INDEX_WAIT) {
             Ok(locked) => locked,
             Err(LockError::Busy) => {
@@ -200,6 +210,21 @@ impl Guard {
         reflog: &str,
         edit: impl FnOnce(&Git) -> anyhow::Result<()>,
     ) -> anyhow::Result<Moved> {
+        self.move_with(old, new, reflog, edit, |_| Ok(()))
+    }
+
+    /// Moves HEAD like [`Guard::move_head`] for an `edit` that changes the worktree too
+    ///
+    /// `undo` takes the worktree back when HEAD does not move. It gets a git that uses the changed copy, after the old
+    /// index is back in place.
+    pub fn move_with(
+        &self,
+        old: &str,
+        new: &str,
+        reflog: &str,
+        edit: impl FnOnce(&Git) -> anyhow::Result<()>,
+        undo: impl FnOnce(&Git) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Moved> {
         let scratch = Scratch::new(&self.git)?;
         let (next, kept) = (scratch.dir.join("index"), scratch.dir.join("old"));
         let cannot = || format!("Cannot replace {}", self.index.display());
@@ -216,11 +241,13 @@ impl Guard {
             Err(err) => format!("{err:#}"),
         };
         // a call that ran out of time may have moved HEAD all the same, and with no answer the work stays staged
-        if contains(&self.git, new).with_context(|| failed.clone())? {
+        if contains(&self.git, "HEAD", new).with_context(|| failed.clone())? {
             return Ok(Moved::Landed);
         }
-        fs::rename(&kept, &self.index)
+        fs::hard_link(&self.index, &next)
+            .and_then(|()| fs::rename(&kept, &self.index))
             .with_context(|| format!("{failed}, and the work stays staged"))?;
+        undo(&scratch.git).with_context(|| failed.clone())?;
         Ok(if rev(&self.git, "HEAD")?.as_deref() == Some(old) {
             Moved::Refused(failed)
         } else {
@@ -241,12 +268,12 @@ pub fn unfinished(git: &Git, index: &[Staged]) -> anyhow::Result<Option<String>>
     for (name, what) in UNFINISHED {
         if rev(git, name)?.is_some() {
             return Ok(Some(format!(
-                "a {what} is in progress, finish or abort it first"
+                "a {what} is in progress. If you did not start it, leave it alone and try again once it is over"
             )));
         }
     }
     let unmerged = index.iter().find(|entry| !entry.meta.ends_with(" 0"));
-    Ok(unmerged.map(|entry| format!("{} is unmerged in the index, resolve it first", entry.path)))
+    Ok(unmerged.map(|entry| format!("{} is unmerged in the index. If the conflict is not yours, leave it alone and try again once it is resolved", entry.path)))
 }
 
 /// The full name of the checked out branch, `None` when HEAD is detached
@@ -259,14 +286,14 @@ pub fn rev(git: &Git, name: &str) -> anyhow::Result<Option<String>> {
     answer(git, &["rev-parse", "-q", "--verify", name])
 }
 
-// whether HEAD is the commit `sha` or a later one
-fn contains(git: &Git, sha: &str) -> anyhow::Result<bool> {
-    let args = ["merge-base", "--is-ancestor", sha, "HEAD"];
+/// Whether `tip` is the commit `sha` or a later one
+pub fn contains(git: &Git, tip: &str, sha: &str) -> anyhow::Result<bool> {
+    let args = ["merge-base", "--is-ancestor", sha, tip];
     Ok(answer(git, &args)?.is_some())
 }
 
-// the line a call prints, `None` when it exits with 1, by which these calls say no
-fn answer(git: &Git, args: &[&str]) -> anyhow::Result<Option<String>> {
+/// The line a call prints, `None` when it exits with 1, by which these calls say no
+pub(crate) fn answer(git: &Git, args: &[&str]) -> anyhow::Result<Option<String>> {
     let out = git.out(args, Run::default())?;
     match out.code {
         0 => Ok(Some(line(String::from_utf8(out.stdout)?))),

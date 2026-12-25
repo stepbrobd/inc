@@ -23,7 +23,7 @@ Commands:
 
 Options:
       --root <PATH>  Root of the wiki checkout, else $CAHIER_ROOT, else $HOME/Projects/cahier
-      --json         Print JSON, which has no byte limit
+      --json         Print JSON
   -h, --help         Print help
 """
 stderr = ""

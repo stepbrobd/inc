@@ -1,0 +1,110 @@
+//! The scan of outgoing commits with gitleaks
+
+use std::collections::BTreeSet;
+use std::io::{self, ErrorKind};
+use std::path::Path;
+
+use anyhow::Context;
+use serde::Deserialize;
+
+use super::state::{BlockReason, Blocked};
+use crate::git::{Git, Run};
+
+/// The rules, at the root of the wiki
+const CONFIG: &str = ".gitleaks.toml";
+
+// told apart from 1, with which gitleaks ends on an error
+const FOUND: i32 = 9;
+
+// a merge is shown as what it changes on its first parent and a binary file as text, and the text is what git stores,
+// free of the colors, signatures and filters the user may have configured
+const LOG_OPTS: &str =
+    "--diff-merges=first-parent --text --no-color --no-show-signature --no-textconv --no-renames";
+
+/// The fields of a finding that hold no part of the secret
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Finding {
+    #[serde(rename = "RuleID")]
+    rule: String,
+    file: String,
+    start_line: usize,
+    commit: String,
+}
+
+/// What keeps the commits of `from..to` from being pushed, a finding or a scan that did not finish
+///
+/// Nothing else that gitleaks prints is passed on. It runs under the limit of `git`.
+pub fn scan(git: &Git, root: &Path, from: &str, to: &str) -> anyhow::Result<Option<Blocked>> {
+    let block = |detail: String, paths: Vec<String>| {
+        Ok(Some(Blocked::now(BlockReason::Secrets, detail, paths)))
+    };
+    if !root.join(CONFIG).is_file() {
+        let detail = format!("{CONFIG} is missing, and nothing is pushed without a scan");
+        return block(detail, Vec::new());
+    }
+    let exit = FOUND.to_string();
+    let log_opts = format!("--log-opts={LOG_OPTS} {from}..{to}");
+    let args = [
+        &["git", "--no-banner", "--redact", "--config", CONFIG][..],
+        // a comment in an entry allows nothing, the rules do
+        &[
+            "--log-level",
+            "error",
+            "--exit-code",
+            &exit,
+            "--ignore-gitleaks-allow",
+        ],
+        &["--report-format", "json", "--report-path", "-"],
+        &[&log_opts, "."],
+    ];
+    let runner = git.clone().program("gitleaks");
+    let out = match runner.out(&args.concat(), Run::default()) {
+        Ok(out) => out,
+        Err(err)
+            if err
+                .downcast_ref::<io::Error>()
+                .is_some_and(|err| err.kind() == ErrorKind::NotFound) =>
+        {
+            let detail = "gitleaks is not on PATH, and nothing is pushed without a scan";
+            return block(detail.to_owned(), Vec::new());
+        }
+        Err(err) => return Err(err).context("Cannot run gitleaks"),
+    };
+    // gitleaks exits with 0 when the git it runs fails, and then only its log tells
+    if out.code == 0 && out.stderr.is_empty() {
+        return Ok(None);
+    }
+    let findings: Vec<Finding> = match out.code {
+        // the error of a parser can quote its input
+        FOUND => serde_json::from_slice(&out.stdout)
+            .ok()
+            .context("Unexpected report from gitleaks")?,
+        _ => {
+            let why = match out.code {
+                -1 => "killed or out of time".to_owned(),
+                code => format!("exit code {code}"),
+            };
+            let detail = format!(
+                "The scan for secrets did not finish ({why}), run gitleaks git --redact --ignore-gitleaks-allow --config {CONFIG} '{log_opts}' to see why"
+            );
+            return block(detail, Vec::new());
+        }
+    };
+    let found: Vec<String> = findings
+        .iter()
+        .map(|f| {
+            let commit = f.commit.get(..8).unwrap_or(&f.commit);
+            format!("{} in {}:{} of {commit}", f.rule, f.file, f.start_line)
+        })
+        .collect();
+    let paths: BTreeSet<String> = findings.into_iter().map(|f| f.file).collect();
+    let range = format!("{from}..{to}");
+    let commits = git.ok(&["rev-list", "--count", &range])?;
+    let detail = format!(
+        "The commits to push hold secrets: {}. Leave this to the owner unless all unpushed commits, {} in all, are your own. If they are, run git reset --soft {from}, remove the secret and commit all of it again. A false finding can be allowed in {CONFIG}",
+        found.join(", "),
+        commits.trim_end()
+    );
+    block(detail, paths.into_iter().collect())
+}

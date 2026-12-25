@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use serde::Serialize;
 
-use super::check::{self, Shown};
+use super::check::{self, EDITED, Shown};
+use super::{emit, emit_json};
 use crate::atomic;
 use crate::cli::FmtArgs;
 use crate::config::Config;
@@ -37,13 +38,13 @@ struct Refused<'a> {
 /// A named path is a file or a directory, relative to the working directory or absolute. A path that is missing,
 /// outside `root`, or names no entry is a usage error, and nothing is written then. Every file is formatted in memory
 /// before the first is written, and only a file whose bytes change is written. An entry that is not UTF-8 or has CRLF
-/// line endings is left to the check to report. An entry the formatter refuses is left as written with a warning,
-/// which does not change the exit code. The text output prints `formatted <path>` for each file written and a warning
+/// line endings is left to the check to report. An entry the formatter refuses, or one that was
+/// edited meanwhile, is left as written with a warning, which does not change the exit code. The text output prints `formatted <path>` for each file written and a warning
 /// line on stderr for each refused one, then what `check` prints. The JSON output is the object of `check` with the
 /// paths written as `formatted` and the refused entries with their reasons as `refused`.
 pub fn run(root: &Path, cfg: &Config, json: bool, args: &FmtArgs) -> anyhow::Result<Exit> {
     let snapshot = Snapshot::from_worktree(root, cfg)?;
-    let mut targets = entry::paths(&snapshot);
+    let mut targets: Vec<&str> = snapshot.paths().collect();
     if !args.paths.is_empty() {
         let named = match named(root, &args.paths, &targets) {
             Ok(named) => named,
@@ -74,18 +75,10 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &FmtArgs) -> anyhow::Res
             }
             refused.push(Refused { path, msg });
         } else if new.text != text {
-            changed.push((path, new.text));
+            changed.push((path, bytes, new.text));
         }
     }
-    let mut formatted = Vec::new();
-    for (path, new) in &changed {
-        atomic::write(&root.join(path), new.as_bytes())
-            .map_err(|err| atomic::after(err, &formatted))?;
-        if !json {
-            println!("formatted {path}");
-        }
-        formatted.push((*path).to_owned());
-    }
+    let formatted = save(root, &changed, &mut refused, json)?;
     let checked = entry::check(&Snapshot::from_worktree(root, cfg)?, cfg)?;
     if json {
         let report = Report {
@@ -94,11 +87,40 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &FmtArgs) -> anyhow::Res
             formatted: &formatted,
             refused: &refused,
         };
-        println!("{}", serde_json::to_string(&report)?);
+        emit_json(&report)?;
     } else {
-        check::print_text(&checked);
+        check::print_text(&checked)?;
     }
     Ok(check::outcome(&checked.problems))
+}
+
+// writes the new text of each path that still holds the bytes it was made from, and returns the paths written
+fn save<'a>(
+    root: &Path,
+    changed: &[(&'a str, &[u8], String)],
+    refused: &mut Vec<Refused<'a>>,
+    json: bool,
+) -> anyhow::Result<Vec<String>> {
+    let mut formatted = Vec::new();
+    for (path, old, new) in changed {
+        let written = atomic::replace(&root.join(path), old, new.as_bytes())
+            .map_err(|err| atomic::after(err, &formatted))?;
+        if written {
+            if !json {
+                emit(&format!("formatted {path}\n"))?;
+            }
+            formatted.push((*path).to_owned());
+        } else {
+            if !json {
+                eprintln!("{path}: {EDITED}");
+            }
+            refused.push(Refused {
+                path,
+                msg: EDITED.to_owned(),
+            });
+        }
+    }
+    Ok(formatted)
 }
 
 // the entries among `entries` that `paths` name, or the message of the usage error for the first that names none
@@ -140,4 +162,25 @@ fn named<'a>(
         }
     }
     Ok(named)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_edit_since_the_read_is_kept() {
+        let dir = tempfile::TempDir::new().unwrap();
+        fs::write(dir.path().join("a.md"), "old\nedit\n").unwrap();
+        fs::write(dir.path().join("b.md"), "old\n").unwrap();
+        let new = || "new\n".to_owned();
+        let changed = [("a.md", &b"old\n"[..], new()), ("b.md", b"old\n", new())];
+        let mut refused = Vec::new();
+        let formatted = save(dir.path(), &changed, &mut refused, true).unwrap();
+        assert_eq!(formatted, ["b.md"]);
+        assert_eq!((refused.len(), refused[0].path), (1, "a.md"));
+        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+        assert_eq!(read("a.md"), "old\nedit\n");
+        assert_eq!(read("b.md"), "new\n");
+    }
 }

@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::config::{Commits, Config};
-use crate::entry::{is_space, sort_paths, trim, trim_end};
+use crate::entry::{is_space, trim, trim_end};
 use crate::problem::{Level, Problem};
 
 /// The scope that covers every path
@@ -198,9 +198,9 @@ fn members<'h>(caps: &regex::Captures<'h>) -> &'h str {
         .as_str()
 }
 
-// sorted in UTF-16 order, each once
+// sorted, each once
 fn sorted_unique(mut items: Vec<&str>) -> Vec<&str> {
-    sort_paths(&mut items);
+    items.sort_unstable();
     items.dedup();
     items
 }

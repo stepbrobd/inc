@@ -1,5 +1,7 @@
 //! Text output within a byte budget
 
+use crate::cli::cahier;
+use crate::commands::list::past_the_end;
 use crate::commands::read::size;
 use crate::search::query::{Expanded, FindQuery, Found, Hit, SectionHit};
 
@@ -21,10 +23,16 @@ pub fn find_text(found: &Found, q: &FindQuery, max_bytes: usize) -> String {
         &found.only_hidden,
         " (--status any)",
     ));
+    out.push_str(&listed("Only outside the filters", &found.only_outside, ""));
     out.push_str(&listed("Closest tags", &found.suggestions, ""));
     if found.total_entries == 0 {
         out.push_str("No matches.\n");
         out.push_str(&hidden(found));
+        return out;
+    }
+    if found.hits.is_empty() {
+        let (total, what) = total(found);
+        out.push_str(&past_the_end(q.offset, total, what));
         return out;
     }
     let sections: usize = found.hits.iter().map(|hit| hit.sections.len()).sum();
@@ -93,10 +101,10 @@ fn body(section: &SectionHit) -> String {
 
 // each command ends its line, so that it can be copied without the advice
 fn footer(found: &Found, q: &FindQuery, entries: usize, sections: usize, cut: bool) -> String {
-    // the pages of one entry are of its sections
-    let (shown, total, what) = match found.entry_sections {
-        Some(total) => (sections, total, "sections"),
-        None => (entries, found.total_entries, "entries"),
+    let (total, what) = total(found);
+    let shown = match found.entry_sections {
+        Some(_) => sections,
+        None => entries,
     };
     let mut out = format!("{shown} of {total} {what}");
     if found.matching_sections > found.ranked_sections {
@@ -112,10 +120,22 @@ fn footer(found: &Found, q: &FindQuery, entries: usize, sections: usize, cut: bo
     }
     out.push('\n');
     if cut && let Some(hit) = found.hits.first() {
-        out.push_str(&format!("Whole entry: cahier read {} --full\n", hit.path));
+        out.push_str(&format!(
+            "Whole entry: {} read {} --full\n",
+            cahier(),
+            hit.path
+        ));
     }
     out.push_str(&hidden(found));
     out
+}
+
+// the results on all pages and what they are, for one entry its sections
+fn total(found: &Found) -> (usize, &'static str) {
+    match found.entry_sections {
+        Some(total) => (total, "sections"),
+        None => (found.total_entries, "entries"),
+    }
 }
 
 fn hidden(found: &Found) -> String {
@@ -178,6 +198,7 @@ mod tests {
             matching_sections: 1234,
             hidden_entries: 12,
             only_hidden: vec!["y".repeat(1000)],
+            only_outside: Vec::new(),
             expanded: Vec::new(),
             suggestions: Vec::new(),
             next_offset: None,

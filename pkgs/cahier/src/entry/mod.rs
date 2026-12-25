@@ -15,6 +15,9 @@ use spelling::Spelling;
 use validate::Layout;
 pub(crate) use validate::valid_date;
 
+/// The statuses that searches and listings hide unless asked for
+pub(crate) const HIDDEN: [&str; 2] = ["stale", "superseded"];
+
 /// The frontmatter of one entry and where its path puts it
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -32,24 +35,21 @@ pub struct Entry {
     pub created: String,
     pub updated: String,
     pub status: Option<String>,
-    /// Size of the file
-    pub bytes: usize,
-    /// Lines of the file, where a final newline ends the last line rather than starting another
-    pub lines: usize,
 }
 
 /// The result of [`check`]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Checked {
-    /// The entries without a problem, in the order of [`paths`]
+    /// The entries without a problem, in path order
     pub entries: Vec<Entry>,
     pub problems: Vec<Problem>,
 }
 
-/// Checks every entry of `snapshot`, one entry after another in the order of [`paths`], then the names of ideas
+/// Checks every entry of `snapshot`, one entry after another in path order, then the names of ideas
 pub fn check(snapshot: &Snapshot, cfg: &Config) -> anyhow::Result<Checked> {
     let spelling = Spelling::new(&cfg.prose)?;
-    each(&paths(snapshot), |path, known, problems| {
+    let paths: Vec<&str> = snapshot.paths().collect();
+    each(&paths, |path, known, problems| {
         let bytes = snapshot
             .bytes(path)
             .with_context(|| format!("The snapshot lists {path} without its bytes"))?;
@@ -117,7 +117,7 @@ impl<'a> Checker<'a> {
     ) -> anyhow::Result<Vec<Problem>> {
         let by_path: HashMap<&str, &str> = blobs.iter().copied().collect();
         let mut paths: Vec<&str> = by_path.keys().copied().collect();
-        sort_paths(&mut paths);
+        paths.sort_unstable();
         let Checker {
             cfg,
             spelling,
@@ -157,13 +157,6 @@ impl<'a> Checker<'a> {
     }
 }
 
-/// The paths of `snapshot` in the order [`check`] reports them, by UTF-16 code units
-pub fn paths(snapshot: &Snapshot) -> Vec<&str> {
-    let mut paths: Vec<&str> = snapshot.paths().collect();
-    sort_paths(&mut paths);
-    paths
-}
-
 /// Reads the frontmatter of the entry at `path` alone and returns it with the 0-based line where the body starts
 ///
 /// The fields are read as [`check`] reads them, without the layout, body, link and spelling rules. The result is
@@ -177,13 +170,8 @@ pub fn metadata(path: &str, text: &str, cfg: &Config) -> Option<(Entry, usize)> 
     let mut left_to_check = Vec::new();
     let (fm, body) = frontmatter::parse(path, &lines, &mut left_to_check)?;
     let fields = validate::read_fields(path, &fm, cfg, None, &mut left_to_check);
-    let entry = fields.entry(path, &Layout::of(path, cfg), text)?;
+    let entry = fields.entry(path, &Layout::of(path, cfg))?;
     Some((entry, body))
-}
-
-/// Sorts by UTF-16 code units, which differs from byte order only between U+E000..U+FFFF and the supplementary planes
-pub(crate) fn sort_paths(paths: &mut [&str]) {
-    paths.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
 }
 
 /// The characters of [`is_space`] as the inside of a regex class
@@ -238,8 +226,6 @@ mod tests {
                 created: "2026-01-09".to_owned(),
                 updated: "2026-01-02".to_owned(),
                 status: Some("active".to_owned()),
-                bytes: ENTRY.len(),
-                lines: 14,
             }
         );
         let (idea, _) = metadata("ideas/gamma/plans/notes.md", ENTRY, &config()).unwrap();
@@ -359,30 +345,6 @@ mod tests {
             );
             assert_eq!(has("needs its own card"), at == 0, "step {at}: {shown:?}");
         }
-    }
-
-    #[test]
-    fn paths_sort_by_utf16_code_units() {
-        let mut paths = vec![
-            "b/a.md",
-            "\u{ff5e}.md",
-            "a_b.md",
-            "\u{1f600}.md",
-            "b.md",
-            "a/b.md",
-        ];
-        sort_paths(&mut paths);
-        assert_eq!(
-            paths,
-            [
-                "a/b.md",
-                "a_b.md",
-                "b.md",
-                "b/a.md",
-                "\u{1f600}.md",
-                "\u{ff5e}.md"
-            ]
-        );
     }
 
     #[test]

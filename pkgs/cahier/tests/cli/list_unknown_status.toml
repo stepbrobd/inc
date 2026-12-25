@@ -5,5 +5,5 @@ env.add.HOME = "/nonexistent/home"
 status.code = 2
 stdout = ""
 stderr = """
-Unknown status open, expected one of active, done, resolved, stale, superseded, draft, or any
+Unknown status open, expected one of active, done, resolved, stale, superseded, draft, none or any
 """

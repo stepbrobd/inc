@@ -12,7 +12,7 @@ use nix::errno::Errno;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 
-/// Limit of every call made through a runner in batch mode
+/// Limit of the calls of a command that somebody waits for or a timer starts
 pub const BATCH_LIMIT: Duration = Duration::from_secs(60);
 
 // appended to the ssh command, which makes a prompt fail the call and an unreachable host fail it soon
@@ -29,6 +29,7 @@ const POLL: Duration = Duration::from_millis(20);
 /// Runs git in the root of a wiki checkout, the only place in the crate that does
 #[derive(Debug, Clone)]
 pub struct Git {
+    program: &'static str,
     root: PathBuf,
     batch: bool,
     limit: Option<Duration>,
@@ -58,6 +59,7 @@ pub struct Out {
 impl Git {
     pub fn new(root: &Path) -> Git {
         Git {
+            program: "git",
             root: root.to_path_buf(),
             batch: false,
             limit: None,
@@ -65,7 +67,13 @@ impl Git {
         }
     }
 
-    /// The same runner for unattended calls, which never prompt and stop after [`BATCH_LIMIT`]
+    /// The same runner for a program that runs git itself, whose errors still name git
+    pub(crate) fn program(mut self, program: &'static str) -> Git {
+        self.program = program;
+        self
+    }
+
+    /// The same runner for unattended calls, which never prompt
     ///
     /// ssh runs as git would pick it, an inherited `GIT_SSH_COMMAND` that is not empty, else the configured
     /// `core.sshCommand`, else `ssh`, with `BatchMode` and a connect timeout added.
@@ -111,11 +119,7 @@ impl Git {
     /// A call over its limit has its whole group killed and returns code -1, no output and the stderr
     /// `timed out after <n> s`. A call killed by a signal returns code -1 with a stderr that names the signal.
     pub fn out(&self, args: &[&str], run: Run) -> anyhow::Result<Out> {
-        let limit = run
-            .timeout
-            .or(self.limit)
-            .or(self.batch.then_some(BATCH_LIMIT))
-            .and_then(Limit::new);
+        let limit = run.timeout.or(self.limit).and_then(Limit::new);
         let mut env = self.env.clone();
         if self.batch {
             let process = std::env::var_os(SSH_COMMAND);
@@ -176,7 +180,7 @@ impl Git {
 
     // the process of one call, with `env` set after the removals and in a group of its own
     fn build(&self, args: &[&str], env: &[(String, String)], input: bool) -> Command {
-        let mut cmd = Command::new("git");
+        let mut cmd = Command::new(self.program);
         cmd.current_dir(&self.root).args(args);
         for key in REMOVED {
             cmd.env_remove(key);

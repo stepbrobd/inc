@@ -176,7 +176,7 @@ fn find_respects_byte_budget() {
     all.dedup();
     assert_eq!(all.len(), 40);
     let out = stdout(&repo.cahier(&["find", "walrus", "--offset", "40"]));
-    assert_eq!(out, "0 of 40 entries.\n");
+    assert_eq!(out, "--offset 40 is past the end, there are 40 entries.\n");
 }
 
 #[test]
@@ -213,7 +213,7 @@ fn find_in_a_large_entry_is_cut_by_bytes() {
     all.dedup();
     assert_eq!(all.len(), 60);
     let out = stdout(&repo.cahier(&["find", "walrus", "--in", path, "--offset", "60"]));
-    assert_eq!(out, "0 of 60 sections.\n");
+    assert_eq!(out, "--offset 60 is past the end, there are 60 sections.\n");
 }
 
 #[test]
@@ -630,4 +630,31 @@ fn find_takes_the_case_flag_of_rg_and_finds_cpp() {
     assert_eq!(paths(&found), ["projects/alpha/lang.md"]);
     let help = stdout(&repo.cahier(&["find", "--help"]));
     assert!(!help.contains("  -i"), "{help}");
+}
+
+#[test]
+fn find_tells_words_outside_the_filters() {
+    let repo = fixture();
+    repo.write(
+        "projects/beta/animal.md",
+        &entry("Animal", "A quokka.").replace("alpha", "beta"),
+    );
+    let line = "Only outside the filters: quokka\n";
+    for filter in [
+        ["-p", "alpha"],
+        ["--kind", "reference"],
+        ["--tag", "client"],
+        ["--status", "superseded"],
+        ["--in", "projects/alpha"],
+        ["--in", "projects/beta/lamps.md"],
+    ] {
+        let out = stdout(&repo.cahier(&["find", "quokka", filter[0], filter[1]]));
+        assert_eq!(out, format!("{line}No matches.\n"), "{filter:?}");
+        let found = find(&repo, &["quokka", filter[0], filter[1]]);
+        assert_eq!(found["only_outside"][0], "quokka");
+        assert_eq!(found["expanded"], serde_json::json!([]));
+    }
+    // a word that nothing holds is still not found
+    let out = stdout(&repo.cahier(&["find", "zzyzx", "-p", "alpha"]));
+    assert!(out.starts_with("Not found exactly: zzyzx"), "{out}");
 }

@@ -12,7 +12,7 @@ const BUDGET: usize = 8192;
 
 // the digest of alpha's card, which every output for alpha starts with
 const ALPHA_CARD: &str = "\
-Sync: not run yet
+Sync: automatic sync is off, fetched never, nothing to compare with origin/master
 
 == projects/alpha/readme.md  Alpha  [status active, 329 B, 21 lines]
 A library that parses configuration files.
@@ -136,7 +136,7 @@ fn context_worktree_named_after_another_project() {
 fn context_outside_checkout() {
     let repo = TestRepo::fixture();
     let want = "\
-Sync: not run yet
+Sync: automatic sync is off, fetched never, nothing to compare with origin/master
 
 No project card for this directory
 
@@ -307,7 +307,7 @@ fn context_stays_within_budget() {
     let text = context_in(&repo, &alpha.join("pkgs/tool"), &["context"]);
     assert!(text.len() <= BUDGET, "{} bytes:\n{text}", text.len());
     for part in [
-        "Sync: not run yet\n",
+        "Sync: automatic sync is off, fetched never, nothing to compare with origin/master\n",
         "== projects/alpha/readme.md  Alpha  [status active, ",
         "== projects/alpha/pkgs/tool/readme.md  Tool  [status active, ",
         "\nComponents:\n",
@@ -332,10 +332,10 @@ fn context_stays_within_budget() {
         "more headings from line ",
         "\nMore: cahier read projects/alpha/readme.md#id or cahier read projects/alpha/readme.md --lines A-B or cahier read projects/alpha/readme.md --full\n",
         "\nMore: cahier read projects/alpha/pkgs/tool/readme.md#id or cahier read projects/alpha/pkgs/tool/readme.md --lines A-B or cahier read projects/alpha/pkgs/tool/readme.md --full\n",
-        "more cards: cahier list -p alpha | grep '/readme.md '\n",
+        "more cards: cahier list -p alpha --all | grep '/readme.md '\n",
         "more preferences: cahier list -p alpha --kind preference\n",
         "more entries, --kind or --since narrows them: cahier list -p alpha\n",
-        "more entries: cahier list | grep '^global/'\n",
+        "more entries: cahier list --all | grep '^global/'\n",
     ] {
         assert!(text.contains(cut), "{cut:?} missing:\n{text}");
     }

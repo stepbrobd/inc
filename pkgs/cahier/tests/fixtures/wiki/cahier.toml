@@ -26,7 +26,6 @@ fields = [
   "updated",
   "status",
 ]
-reserved_tags = ["sensitive"]
 skip_dirs = [".git", ".direnv", "node_modules", "tools"]
 bad_code_points = [[0x00a0, 0x00a0], [0x2010, 0x2027], [0x1f000, 0x1faff]]
 

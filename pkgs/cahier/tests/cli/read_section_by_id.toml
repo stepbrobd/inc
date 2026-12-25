@@ -8,6 +8,6 @@ stdout = """
 ## Dates
 
 Dates use the form `2026-01-02`, and `updated` is never before `created`.
-Lines 19-21 of 21. More: cahier read global/notes.md#id or cahier read global/notes.md --lines A-B or cahier read global/notes.md --full
+Lines 19-21 of 21. More: cahier --root [..] read global/notes.md#id or cahier --root [..] read global/notes.md --lines A-B or cahier --root [..] read global/notes.md --full
 """
 stderr = ""

@@ -10,7 +10,7 @@ Not found exactly: shceduler (searched schedul)
 ideas/gamma/readme.md:15  Gamma  [status active 2026-01-09, 208 B]
   Gamma
   A sketch of a scheduler. Nobody works on it.
-  more: cahier read ideas/gamma/readme.md#gamma
+  more: cahier --root [..] read ideas/gamma/readme.md#gamma
 1 of 1 entries.
 """
 stderr = """
