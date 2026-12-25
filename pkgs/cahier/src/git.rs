@@ -150,7 +150,7 @@ impl Git {
         Ok(out.stdout)
     }
 
-    /// Runs git with `args` and returns its standard output untrimmed, an error with its stderr on a nonzero exit
+    /// Runs git with `args` and returns its standard output untrimmed, an error with its stderr on a nonzero exit, or with its exit code when stderr is empty
     pub fn ok(&self, args: &[&str]) -> anyhow::Result<String> {
         String::from_utf8(self.ok_bytes(args, Run::default())?)
             .with_context(|| format!("{} printed output that is not UTF-8", command(args)))
@@ -229,22 +229,20 @@ impl Git {
             },
         };
         let mut stderr = String::from_utf8_lossy(&stderr).into_owned();
-        let code =
-            match status.code() {
-                Some(code) => code,
-                None => {
-                    if !stderr.is_empty() && !stderr.ends_with('\n') {
-                        stderr.push('\n');
-                    }
-                    match status.signal() {
-                        Some(signal) => stderr
-                            .push_str(&format!("{} was killed by signal {signal}", command(args))),
-                        None => stderr
-                            .push_str(&format!("{} ended without an exit code", command(args))),
-                    }
-                    -1
+        let code = match status.code() {
+            Some(code) => code,
+            None => {
+                if !stderr.is_empty() && !stderr.ends_with('\n') {
+                    stderr.push('\n');
                 }
-            };
+                // no command here, as in the timeout message, since an error built from it names the command
+                match status.signal() {
+                    Some(signal) => stderr.push_str(&format!("killed by signal {signal}")),
+                    None => stderr.push_str("ended without an exit code"),
+                }
+                -1
+            }
+        };
         Ok(Out {
             code,
             stdout,
@@ -380,7 +378,9 @@ fn stop_group(child: &mut Child, args: &[&str]) -> anyhow::Result<()> {
         child
             .kill()
             .with_context(|| format!("Cannot kill {} after {err:#}", command(args)))?;
-        reap(child, args)?;
+        child
+            .wait()
+            .with_context(|| format!("Cannot wait for {} after {err:#}", command(args)))?;
         return Err(err).with_context(|| format!("Cannot stop {}", command(args)));
     }
     reap(child, args)
@@ -537,6 +537,8 @@ mod tests {
     // turns the test below into the helper it starts, which leaves the call's group and keeps its pipes
     const ESCAPE: &str = "CAHIER_TEST_ESCAPE";
     const ESCAPE_TEST: &str = "git::tests::timeout_ends_while_an_escaped_process_holds_the_pipes";
+    // the file the helper writes once it has started the copy
+    const ESCAPE_STARTED: &str = "CAHIER_TEST_ESCAPE_STARTED";
 
     #[test]
     fn timeout_ends_while_an_escaped_process_holds_the_pipes() {
@@ -548,7 +550,7 @@ mod tests {
         };
         match std::env::var(ESCAPE).as_deref() {
             // the copy in a group of its own, holding git's pipes after git has exited
-            Ok("hold") => return thread::sleep(Duration::from_secs(3)),
+            Ok("hold") => return thread::sleep(Duration::from_secs(5)),
             // run by git's alias, it starts the copy and returns at once, and git exits with it
             Ok("leave") => {
                 // the copy has to outlive this process, which exits next and leaves it to init to reap
@@ -558,26 +560,37 @@ mod tests {
                     .process_group(0)
                     .spawn()
                     .unwrap();
+                fs::write(std::env::var(ESCAPE_STARTED).unwrap(), "").unwrap();
                 return;
             }
             _ => {}
         }
-        let (_dir, git) = isolated();
+        let (dir, git) = isolated();
         let alias = format!(
             "alias.escape=!'{}' {ESCAPE_TEST} --exact --nocapture",
             exe.display()
         );
+        let started = dir.path().join("started");
         let run = Run {
-            env: vec![(ESCAPE.to_owned(), "leave".to_owned())],
-            ..within(Duration::from_millis(500))
+            env: vec![
+                (ESCAPE.to_owned(), "leave".to_owned()),
+                (
+                    ESCAPE_STARTED.to_owned(),
+                    started.to_str().unwrap().to_owned(),
+                ),
+            ],
+            ..within(Duration::from_millis(1500))
         };
         let start = Instant::now();
         // git is an unreaped zombie and the only member of its group when the limit passes
         let out = git.out(&["-c", &alias, "escape"], run).unwrap();
         let elapsed = start.elapsed();
         assert_eq!(out.code, -1, "{}", out.stderr);
-        assert_eq!(out.stderr, "timed out after 0.5 s");
-        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+        assert_eq!(out.stderr, "timed out after 1.5 s");
+        // written only once the helper has started the copy, before the kill, and the helper exits right after
+        assert!(started.exists());
+        // the copy holds the pipes for 5 s
+        assert!(elapsed < Duration::from_secs(4), "{elapsed:?}");
     }
 
     #[test]
@@ -743,6 +756,18 @@ mod tests {
             out.stderr.ends_with("killed by signal 9"),
             "{:?}",
             out.stderr
+        );
+    }
+
+    #[test]
+    fn ok_names_a_command_killed_by_signal_once() {
+        let (_dir, git) = isolated();
+        let err = git
+            .ok(&["-c", "alias.die=!kill -9 $PPID", "die"])
+            .unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            "git -c alias.die=!kill -9 $PPID die: killed by signal 9"
         );
     }
 
