@@ -30,6 +30,7 @@
     openconnect
     openvpn
     ranet3
+    rex
     ripgrep
     ssh
     things
