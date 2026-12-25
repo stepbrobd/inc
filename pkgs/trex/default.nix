@@ -12,11 +12,11 @@ buildGoLatestModule {
   src = fetchFromGitHub {
     owner = "stepbrobd";
     repo = "trex";
-    rev = "e1dda412d90ecd91c011e301c97f47cd8001badf";
-    hash = "sha256-lX6tH8pxjy/tt0WHhZTaP6IalCABgt1cK6VkQ6ZmE60=";
+    rev = "b60c6d1699b14cfa8b090bd7423b5734a4ad90e1";
+    hash = "sha256-pQPs33RUrpMNExvcgSsU+5rDWHQEr979iUxmZQmzEc4=";
   };
 
-  vendorHash = "sha256-3mBZpqUvgeWmDmcttX9jFezaJyTn3QAyJ49JbtJX9yY=";
+  vendorHash = "sha256-7Aj7/MjmG/4SN1UoeqKAKWStBB9bb9mbATjFLZP/AKE=";
 
   subPackages = [ "cmd/trex" ];
 
