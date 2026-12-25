@@ -57,7 +57,7 @@ in
       keep-build-log = true;
       keep-derivations = true;
       keep-env-derivations = true;
-      keep-failed = true;
+      keep-failed = false;
       keep-going = true;
       keep-outputs = false;
       max-free = lib.mkDefault (3000 * 1024 * 1024);
