@@ -4,33 +4,11 @@ mod support;
 
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::Path;
 use std::process::Output;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 use support::TestRepo;
-
-// a checkout holding the fixture wiki
-fn fixture() -> TestRepo {
-    let repo = TestRepo::new();
-    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wiki");
-    copy_markdown(&base, &base, repo.path());
-    repo
-}
-
-fn copy_markdown(base: &Path, dir: &Path, to: &Path) {
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            copy_markdown(base, &path, to);
-        } else if path.extension().is_some_and(|ext| ext == "md") {
-            let target = to.join(path.strip_prefix(base).unwrap());
-            fs::create_dir_all(target.parent().unwrap()).unwrap();
-            fs::copy(&path, target).unwrap();
-        }
-    }
-}
 
 // a valid entry, from which the broken ones are made, with the body text on line 14
 fn valid(project: &str, kind: &str) -> String {
@@ -402,7 +380,7 @@ fn broken() -> Vec<(&'static str, Vec<u8>, Vec<&'static str>)> {
 
 #[test]
 fn reports_every_problem_class() {
-    let repo = fixture();
+    let repo = TestRepo::fixture();
     let mut cases = broken();
     for (path, bytes, _) in &cases {
         let abs = repo.path().join(path);
@@ -429,7 +407,7 @@ fn reports_every_problem_class() {
 
 #[test]
 fn json_reports_problems() {
-    let repo = fixture();
+    let repo = TestRepo::fixture();
     repo.write("global/unknown_kind.md", &valid("null", "essay"));
     let out = repo.cahier(&["check", "--json"]);
     let report: Value = serde_json::from_str(&stdout(&out)).unwrap();
@@ -458,7 +436,7 @@ fn spelling_lines() -> (String, String) {
 
 #[test]
 fn fix_spelling_rewrites_changed_files() {
-    let repo = fixture();
+    let repo = TestRepo::fixture();
     let (british, american) = spelling_lines();
     let lf = with(&global(), "Some text.", &british);
     let crlf = lf.replace('\n', "\r\n");
@@ -510,7 +488,7 @@ fn fix_spelling_rewrites_changed_files() {
 
 #[test]
 fn fix_spelling_json_lists_fixed() {
-    let repo = fixture();
+    let repo = TestRepo::fixture();
     let (british, _) = spelling_lines();
     repo.write(
         "global/spelling_lf.md",
@@ -530,4 +508,32 @@ fn fix_spelling_json_lists_fixed() {
         report,
         json!({ "entries": 11, "problems": [], "fixed": [] })
     );
+}
+
+#[test]
+fn fix_spelling_failure_names_rewritten_files() {
+    let repo = TestRepo::fixture();
+    let (british, american) = spelling_lines();
+    let text = with(&global(), "Some text.", &british);
+    repo.write("global/spelling_a.md", &text);
+    repo.write("ideas/gamma/spelling_b.md", &text);
+    // the second file cannot be replaced, since nothing can be created next to it
+    let locked = repo.path().join("ideas/gamma");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    let out = repo.cahier(&["check", "--fix-spelling", "--json"]);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(stdout(&out), "");
+    let err = stderr(&out);
+    assert!(
+        err.starts_with("Stopped after writing global/spelling_a.md: Cannot create "),
+        "{err}"
+    );
+    assert!(err.contains("ideas/gamma/.spelling_b.md."), "{err}");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        repo.read("global/spelling_a.md"),
+        with(&text, &british, &american)
+    );
+    assert_eq!(repo.read("ideas/gamma/spelling_b.md"), text);
 }

@@ -48,6 +48,14 @@ impl TestRepo {
         repo
     }
 
+    /// A new repository like [`TestRepo::new`] holding the markdown files of the fixture wiki, uncommitted
+    pub fn fixture() -> TestRepo {
+        let repo = TestRepo::new();
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wiki");
+        copy_markdown(&base, &base, repo.path());
+        repo
+    }
+
     /// A clone of `remote`, with its own home and key
     pub fn clone_of(remote: &Remote) -> TestRepo {
         let repo = TestRepo::bare();
@@ -129,6 +137,20 @@ impl TestRepo {
             .unwrap()
     }
 
+    /// Runs the built binary in `dir`, whatever its exit code
+    pub fn cahier_in(&self, dir: &Path, args: &[&str]) -> Output {
+        self.command(env!("CARGO_BIN_EXE_cahier"))
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    /// Reads `path` below the root
+    pub fn read(&self, path: &str) -> String {
+        fs::read_to_string(self.root.join(path)).unwrap()
+    }
+
     /// The crate's own runner in the root, with git's configuration isolated like the processes started here
     ///
     /// It inherits the rest of the test's environment, which may hold `GIT_AUTHOR_*` and the like, and
@@ -174,6 +196,20 @@ impl TestRepo {
             String::from_utf8_lossy(&out.stderr)
         );
         out
+    }
+}
+
+// copies the markdown files below `dir` to the same paths below `to`, taken relative to `base`
+fn copy_markdown(base: &Path, dir: &Path, to: &Path) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            copy_markdown(base, &path, to);
+        } else if path.extension().is_some_and(|ext| ext == "md") {
+            let target = to.join(path.strip_prefix(base).unwrap());
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::copy(&path, target).unwrap();
+        }
     }
 }
 

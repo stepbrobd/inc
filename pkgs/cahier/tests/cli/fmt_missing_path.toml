@@ -1,0 +1,14 @@
+bin.name = "cahier"
+args = [
+  "fmt",
+  "--root",
+  "tests/fixtures/wiki",
+  "tests/fixtures/wiki/global/missing.md",
+]
+env.inherit = false
+env.add.HOME = "/nonexistent/home"
+status.code = 2
+stdout = ""
+stderr = """
+tests/fixtures/wiki/global/missing.md does not exist
+"""

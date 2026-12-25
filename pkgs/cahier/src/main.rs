@@ -19,9 +19,9 @@ fn main() -> ExitCode {
     };
     let result = match &cli.command {
         Command::Check(args) => commands::check::run(&root, &config, cli.json, args),
-        Command::Fmt(_)
-        | Command::Index(_)
-        | Command::Commit(_)
+        Command::Fmt(args) => commands::fmt::run(&root, &config, cli.json, args),
+        Command::Index(args) => commands::index::run(&root, &config, cli.json, args),
+        Command::Commit(_)
         | Command::Log(_)
         | Command::Hook(_)
         | Command::Find(_)

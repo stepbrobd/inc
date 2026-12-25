@@ -42,7 +42,8 @@ impl Frontmatter {
     }
 }
 
-const FENCE: &str = "---";
+/// The line that opens and closes a frontmatter block
+pub const FENCE: &str = "---";
 
 // the one key whose list is written on one line
 const FLOW_KEY: &str = "tags";
@@ -157,10 +158,10 @@ pub fn parse(
 ///
 /// `tags` becomes a flow list unless one of its items holds a comma, any other list a block list, and an empty list
 /// `[]`. A value goes in quotes when `parse` would read it back changed or with a problem, and when another YAML reader
-/// would take it for structure: a leading `-` or `?` followed by a space, a tab or nothing, a leading `,`, and a
-/// bracket or a brace anywhere in an item of the flow list. The quotes are double unless the value holds a backslash,
-/// which YAML would read as an escape there, and single then. Fails on a key outside `[a-z_]+`, a key given twice and
-/// a value with a line break, none of which `parse` can read back.
+/// would take it for structure: a leading `-` or `?` followed by a space, a tab or nothing, a leading `,`, a colon
+/// before a tab or a `#` after one, and a bracket or a brace anywhere in an item of the flow list. The quotes are
+/// double unless the value holds a backslash, which YAML would read as an escape there, and single then. Fails on a
+/// key outside `[a-z_]+`, a key given twice and a value with a line break, none of which `parse` can read back.
 pub fn render(fm: &Frontmatter) -> anyhow::Result<String> {
     let mut out = format!("{FENCE}\n");
     for (at, (key, value)) in fm.fields.iter().enumerate() {
@@ -254,6 +255,8 @@ fn written(key: &str, value: &Scalar, flow: bool) -> anyhow::Result<String> {
         || text.ends_with(['"', '\''])
         || flagged(text)
         || indicator(text)
+        || text.contains(":\t")
+        || text.contains("\t#")
         || (flow && text.contains(['[', ']', '{', '}']));
     Ok(if !quote {
         text.clone()
@@ -400,8 +403,9 @@ mod tests {
             );
             assert_eq!(out, Some((fm(vec![("summary", scalar(value))]), 3)));
         }
-        // a quote at the end alone, a hash without a space before it and a colon without one after it are plain
-        for value in ["x'", "x\"", "x#y", "a:b", "-x"] {
+        // a quote at the end alone, a hash without a space before it and a colon without one after it are plain,
+        // and a tab in place of the space is left to render to quote
+        for value in ["x'", "x\"", "x#y", "a:b", "-x", "a:\tb", "a\t#b"] {
             let (out, problems) = parsed(&format!("---\nsummary: {value}\n---\n"));
             assert_eq!(problems, Vec::<String>::new(), "{value}");
             assert_eq!(out, Some((fm(vec![("summary", scalar(value))]), 3)));
@@ -715,6 +719,9 @@ mod tests {
             ("?", "\"?\""),
             (",x", "\",x\""),
             (", x", "\", x\""),
+            // a tab separates a mapping value and starts a comment as a space does
+            ("a:\tb", "\"a:\tb\""),
+            ("a\t#b", "\"a\t#b\""),
             // plain, since a reader takes them as text
             ("-x", "-x"),
             ("?x", "?x"),
