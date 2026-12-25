@@ -7,9 +7,10 @@
 
   config = lib.mkMerge [
     {
-      home.packages = [ pkgs.trex ];
-
       programs.rex.enable = true;
+
+      home.packages = [ pkgs.trex ];
+      xdg.configFile."carapace/choices/trex".text = "trex/cobra@bridge\n";
     }
 
     (lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
