@@ -13,6 +13,7 @@ rustPlatform.buildRustPackage {
   src = lib.fileset.toSource {
     root = ./.;
     fileset = lib.fileset.unions [
+      ./examples
       ./src
       ./tests
       ./Cargo.toml
