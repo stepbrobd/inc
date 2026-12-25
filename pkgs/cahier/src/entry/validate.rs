@@ -397,7 +397,7 @@ fn shown(value: &Value) -> String {
 }
 
 // a date of the proleptic Gregorian calendar, year 0 included
-fn valid_date(text: &str) -> bool {
+pub(crate) fn valid_date(text: &str) -> bool {
     if !DATE.is_match(text) {
         return false;
     }

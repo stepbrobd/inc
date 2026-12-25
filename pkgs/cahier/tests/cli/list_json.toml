@@ -1,0 +1,19 @@
+bin.name = "cahier"
+args = [
+  "list",
+  "--root",
+  "tests/fixtures/wiki",
+  "--kind",
+  "fact",
+  "--status",
+  "any",
+  "--json",
+]
+env.inherit = false
+env.add.HOME = "/nonexistent/home"
+status.code = 0
+stdout = """
+{"path":"projects/alpha/fact_one.md","kind":"fact","status":null,"updated":"2026-01-03","title":"Retry limits"}
+{"path":"projects/alpha/pkgs/tool/fact_two.md","kind":"fact","status":"superseded","updated":"2026-01-08","title":"Exit codes of the tool"}
+"""
+stderr = ""

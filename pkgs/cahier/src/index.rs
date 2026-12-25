@@ -128,7 +128,7 @@ impl<'a> Groups<'a> {
 }
 
 // tags with the number of entries that carry them, most first, then in byte order
-fn tag_counts(entries: &[Entry]) -> Vec<(&str, usize)> {
+pub(crate) fn tag_counts(entries: &[Entry]) -> Vec<(&str, usize)> {
     let mut counts: HashMap<&str, usize> = HashMap::new();
     for tag in entries.iter().flat_map(|entry| &entry.tags) {
         *counts.entry(tag).or_default() += 1;

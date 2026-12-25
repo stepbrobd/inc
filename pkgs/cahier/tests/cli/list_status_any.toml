@@ -1,0 +1,18 @@
+bin.name = "cahier"
+args = [
+  "list",
+  "--root",
+  "tests/fixtures/wiki",
+  "--tag",
+  "tool",
+  "--status",
+  "any",
+]
+env.inherit = false
+env.add.HOME = "/nonexistent/home"
+status.code = 0
+stdout = """
+projects/alpha/pkgs/tool/fact_two.md  fact superseded  2026-01-08  Exit codes of the tool
+projects/alpha/pkgs/tool/readme.md  status active  2026-01-05  The tool component
+"""
+stderr = ""

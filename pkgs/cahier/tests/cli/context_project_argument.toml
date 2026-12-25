@@ -1,0 +1,28 @@
+bin.name = "cahier"
+args = ["context", "--root", "tests/fixtures/wiki", "alpha"]
+env.remove = ["CAHIER_ROOT", "CAHIER_HARNESS", "CAHIER_MODEL"]
+env.add.HOME = "/nonexistent/home"
+env.add.GIT_CONFIG_GLOBAL = "/dev/null"
+env.add.GIT_CONFIG_NOSYSTEM = "1"
+status.code = 0
+stdout = """
+Sync: not run yet
+
+== projects/alpha/readme.md  Alpha  [status active, 329 B, 21 lines]
+A library that parses configuration files.
+alpha  lines 12-16  54 B
+  layout  lines 17-21  123 B
+More: cahier read projects/alpha/readme.md#id or cahier read projects/alpha/readme.md --lines A-B or cahier read projects/alpha/readme.md --full
+
+Components:
+projects/alpha/pkgs/tool/readme.md  The tool component
+
+Entries: 1 fact, 2 status, 1 plan
+Recently updated:
+projects/alpha/plans/plan_one.md  plan active  2026-01-07  The first plan
+projects/alpha/fact_one.md  fact  2026-01-03  Retry limits
+
+Global:
+global/notes.md  Notes on conventions
+"""
+stderr = ""

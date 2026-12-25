@@ -13,6 +13,7 @@ use crate::problem::Problem;
 use crate::snapshot::Snapshot;
 use spelling::Spelling;
 use validate::Layout;
+pub(crate) use validate::valid_date;
 
 /// The frontmatter of one entry and where its path puts it
 #[derive(Debug, Clone, PartialEq, Eq)]

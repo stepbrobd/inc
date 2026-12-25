@@ -198,7 +198,7 @@ pub struct ListArgs {
     #[arg(long = "tag", value_name = "TAG")]
     pub tags: Vec<String>,
 
-    /// Only entries with this status
+    /// Only entries with this status, or any to include stale and superseded entries
     #[arg(long)]
     pub status: Option<String>,
 

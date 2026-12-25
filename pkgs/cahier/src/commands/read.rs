@@ -65,12 +65,13 @@ enum Shown<'a> {
     },
 }
 
-#[derive(Serialize)]
-struct Item {
+/// One row of an outline
+#[derive(Clone, Serialize)]
+pub(crate) struct Item {
     #[serde(flatten)]
-    section: Section,
+    pub section: Section,
     /// Bytes of the section
-    size: usize,
+    pub size: usize,
 }
 
 /// Prints each target in order: an entry, `PATH#id` one section of it, with `--lines` a range and with `--full` all
@@ -177,7 +178,7 @@ fn read<'a>(path: &'a str, text: &'a str, want: Want) -> Read<'a> {
             Some(section) => part(section.start, section.end),
             None => {
                 error = Some(format!("{path} has no section {id}"));
-                outline(&lines, body, sections)
+                shown_outline(&lines, body, sections)
             }
         },
         Want::Lines(range) if range.start <= lines.len() => {
@@ -185,11 +186,11 @@ fn read<'a>(path: &'a str, text: &'a str, want: Want) -> Read<'a> {
         }
         Want::Lines(_) => {
             error = Some(format!("{path} has {} lines", lines.len()));
-            outline(&lines, body, sections)
+            shown_outline(&lines, body, sections)
         }
         Want::Full => whole(),
         Want::Entry if text.len() <= WHOLE_BYTES => whole(),
-        Want::Entry => outline(&lines, body, sections),
+        Want::Entry => shown_outline(&lines, body, sections),
     };
     Read {
         path,
@@ -203,8 +204,18 @@ fn read<'a>(path: &'a str, text: &'a str, want: Want) -> Read<'a> {
     }
 }
 
-// the frontmatter and the first `OUTLINE_ROWS` sections, where every section left out is a heading
-fn outline<'a>(lines: &[&str], body: usize, sections: Vec<Section>) -> Shown<'a> {
+// the frontmatter and the outline
+fn shown_outline<'a>(lines: &[&str], body: usize, sections: Vec<Section>) -> Shown<'a> {
+    let (outline, more_headings) = outline(lines, sections);
+    Shown::Outline {
+        frontmatter: lines[..body].join("\n"),
+        outline,
+        more_headings,
+    }
+}
+
+/// The first `OUTLINE_ROWS` of the `sections` of `lines` with their sizes, and the number left out, all headings
+pub(crate) fn outline(lines: &[&str], sections: Vec<Section>) -> (Vec<Item>, usize) {
     let more_headings = sections.len().saturating_sub(OUTLINE_ROWS);
     let outline = sections
         .into_iter()
@@ -217,34 +228,86 @@ fn outline<'a>(lines: &[&str], body: usize, sections: Vec<Section>) -> Shown<'a>
             section,
         })
         .collect();
-    Shown::Outline {
-        frontmatter: lines[..body].join("\n"),
-        outline,
-        more_headings,
+    (outline, more_headings)
+}
+
+/// The header of an entry, path, title, kind, status, size and lines, with a `stale` or `superseded` status below
+pub(crate) fn header(
+    path: &str,
+    title: Option<&str>,
+    kind: Option<&str>,
+    status: Option<&str>,
+    bytes: usize,
+    lines: usize,
+) -> String {
+    let what: Vec<&str> = [kind, status].into_iter().flatten().collect();
+    let mut facts = Vec::new();
+    if !what.is_empty() {
+        facts.push(what.join(" "));
     }
+    facts.push(size(bytes));
+    facts.push(format!("{lines} lines"));
+    let mut out = format!("== {path}");
+    if let Some(title) = title {
+        out.push_str(&format!("  {title}"));
+    }
+    out.push_str(&format!("  [{}]\n", facts.join(", ")));
+    if let Some(status @ ("stale" | "superseded")) = status {
+        out.push_str(&format!("Status: {status}\n"));
+    }
+    out
+}
+
+/// The rows of `outline`, the count of the `more_headings` past them and the commands that read more of `path`
+pub(crate) fn outline_text(path: &str, outline: &[Item], more_headings: usize) -> String {
+    let mut out = String::new();
+    for Item {
+        section,
+        size: bytes,
+    } in outline
+    {
+        let Section {
+            id,
+            heading_path,
+            start,
+            end,
+        } = section;
+        // two spaces for each heading above, none for `top` and the outermost headings
+        let indent = 2 * heading_path.len().saturating_sub(1);
+        out.push_str(&format!(
+            "{:indent$}{id}  lines {start}-{end}  {}\n",
+            "",
+            size(*bytes)
+        ));
+    }
+    if more_headings > 0 {
+        match outline.last() {
+            Some(last) => out.push_str(&format!(
+                "{more_headings} more headings from line {}\n",
+                last.section.end + 1
+            )),
+            None => out.push_str(&format!("{more_headings} more headings\n")),
+        }
+    }
+    out.push_str(&format!("More: {}\n", more(path)));
+    out
+}
+
+/// The commands that read more of the entry at `path`, each one whole and apart from the others
+pub(crate) fn more(path: &str) -> String {
+    format!("cahier read {path}#id or cahier read {path} --lines A-B or cahier read {path} --full")
 }
 
 impl Read<'_> {
     fn text(&self) -> String {
-        let what: Vec<&str> = [&self.kind, &self.status]
-            .into_iter()
-            .flatten()
-            .map(String::as_str)
-            .collect();
-        let mut facts = Vec::new();
-        if !what.is_empty() {
-            facts.push(what.join(" "));
-        }
-        facts.push(size(self.size));
-        facts.push(format!("{} lines", self.lines));
-        let mut out = format!("== {}", self.path);
-        if let Some(title) = &self.title {
-            out.push_str(&format!("  {title}"));
-        }
-        out.push_str(&format!("  [{}]\n", facts.join(", ")));
-        if let Some(status @ ("stale" | "superseded")) = self.status.as_deref() {
-            out.push_str(&format!("Status: {status}\n"));
-        }
+        let mut out = header(
+            self.path,
+            self.title.as_deref(),
+            self.kind.as_deref(),
+            self.status.as_deref(),
+            self.size,
+            self.lines,
+        );
         match &self.shown {
             Shown::Text { start, end, text } => {
                 out.push_str(text);
@@ -253,9 +316,9 @@ impl Read<'_> {
                 }
                 if *start > 1 || *end < self.lines {
                     out.push_str(&format!(
-                        "Lines {start}-{end} of {}. {}",
+                        "Lines {start}-{end} of {}. More: {}\n",
                         self.lines,
-                        self.more()
+                        more(self.path)
                     ));
                 }
             }
@@ -267,50 +330,15 @@ impl Read<'_> {
                 if !frontmatter.is_empty() {
                     out.push_str(&format!("{frontmatter}\n"));
                 }
-                for Item {
-                    section,
-                    size: bytes,
-                } in outline
-                {
-                    let Section {
-                        id,
-                        heading_path,
-                        start,
-                        end,
-                    } = section;
-                    // two spaces for each heading above, none for `top` and the outermost headings
-                    let indent = 2 * heading_path.len().saturating_sub(1);
-                    out.push_str(&format!(
-                        "{:indent$}{id}  lines {start}-{end}  {}\n",
-                        "",
-                        size(*bytes)
-                    ));
-                }
-                if *more_headings > 0
-                    && let Some(last) = outline.last()
-                {
-                    out.push_str(&format!(
-                        "{more_headings} more headings from line {}\n",
-                        last.section.end + 1
-                    ));
-                }
-                out.push_str(&self.more());
+                out.push_str(&outline_text(self.path, outline, *more_headings));
             }
         }
         out
     }
-
-    // the commands that read more of the entry, each one whole and apart from the others
-    fn more(&self) -> String {
-        let path = self.path;
-        format!(
-            "More: cahier read {path}#id or cahier read {path} --lines A-B or cahier read {path} --full\n"
-        )
-    }
 }
 
 // bytes below 1 KB, else KB rounded up, so that what prints whole never shows more than 12 KB
-fn size(bytes: usize) -> String {
+pub(crate) fn size(bytes: usize) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else {
