@@ -29,15 +29,15 @@ writeShellScriptBin "formatter" ''
     export MACOSX_DEPLOYMENT_TARGET="${stdenv.hostPlatform.darwinMinVersion}"
   ''}
 
-  set -eoux pipefail
+  set -euo pipefail
   shopt -s globstar
 
   pushd "$(${lib.getExe git} rev-parse --show-toplevel)/pkgs/ysun" > /dev/null
 
-  cargo clippy --all-targets --all-features --fix --allow-dirty -- -D warnings
+  cargo clippy --quiet --all-targets --all-features --fix --allow-dirty -- -D warnings
   cargo fmt --all
   nixpkgs-fmt .
-  taplo format
+  RUST_LOG=warn taplo format
 
-  popd
+  popd > /dev/null
 ''
