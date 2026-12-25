@@ -8,6 +8,7 @@
     alacritty
     bat
     btop
+    cahier
     email
     direnv
     fd
