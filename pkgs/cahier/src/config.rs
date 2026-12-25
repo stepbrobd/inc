@@ -101,13 +101,14 @@ pub struct Spelling {
     pub replace: String,
 }
 
-/// A warning for a match of `pattern`, unless `unless` matches the same text
+/// A warning for a match of `pattern` in a line with its code spans blanked
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
     #[serde(deserialize_with = "regex")]
     pub pattern: Regex,
     pub label: String,
+    /// Drops the warning when it matches anywhere in the same line with code spans blanked, not only on the matched word
     #[serde(default, deserialize_with = "optional_regex")]
     pub unless: Option<Regex>,
 }
@@ -198,10 +199,9 @@ impl Config {
     }
 }
 
-/// The root from `--root`, else `$CAHIER_ROOT`, else `$HOME/Projects/cahier`
+/// The root from `--root`, else `$CAHIER_ROOT`, else `$HOME/Projects/cahier`, where `env` is a variable that is set and not empty
 pub fn resolve_root(flag: Option<&Path>, env: Option<&OsStr>, home: &Path) -> PathBuf {
-    // an empty variable counts as unset, as for the XDG variables
-    match (flag, env.filter(|env| !env.is_empty())) {
+    match (flag, env) {
         (Some(flag), _) => flag.to_path_buf(),
         (None, Some(env)) => PathBuf::from(env),
         (None, None) => home.join("Projects/cahier"),
@@ -210,10 +210,10 @@ pub fn resolve_root(flag: Option<&Path>, env: Option<&OsStr>, home: &Path) -> Pa
 
 /// The root of this process, from `--root` and the environment
 pub fn root(flag: Option<&Path>) -> anyhow::Result<PathBuf> {
-    let variable = env::var_os("CAHIER_ROOT");
+    // an empty variable counts as unset, as for the XDG variables
+    let variable = env::var_os("CAHIER_ROOT").filter(|root| !root.is_empty());
     let home = env::var_os("HOME").filter(|home| !home.is_empty());
-    let needs_home = flag.is_none() && variable.as_deref().is_none_or(OsStr::is_empty);
-    if needs_home && home.is_none() {
+    if flag.is_none() && variable.is_none() && home.is_none() {
         bail!("HOME is not set, pass --root or set CAHIER_ROOT");
     }
     let home = Path::new(home.as_deref().unwrap_or_default());
@@ -358,11 +358,27 @@ mod tests {
             resolve_root(None, None, home),
             Path::new("/home/test/Projects/cahier")
         );
-        // an empty variable counts as unset, as for the XDG variables
-        assert_eq!(
-            resolve_root(None, Some(OsStr::new("")), home),
-            Path::new("/home/test/Projects/cahier")
-        );
+    }
+
+    #[test]
+    fn invalid_regex_in_array_of_tables_names_key() {
+        let cases = [
+            (
+                fixture_with("pattern = '(?i-u)\\bwhilst\\b'", "pattern = '('"),
+                "prose.spelling.pattern",
+                "unclosed group",
+            ),
+            (
+                fixture_with("unless = 'widget toolkit'", "unless = '['"),
+                "prose.rules.unless",
+                "unclosed character class",
+            ),
+        ];
+        for (text, key, detail) in cases {
+            let err = error_of(&text);
+            assert!(err.starts_with(&format!("{key}: ")), "{key}: {err}");
+            assert!(err.contains(detail), "{key}: {err}");
+        }
     }
 
     #[test]
@@ -399,6 +415,10 @@ mod tests {
             (
                 fixture_with("ee = \"Example Editor\"", "ee = \"Missing Editor\""),
                 "commits.harness_aliases.ee",
+            ),
+            (
+                fixture_with("other = \"Other Editor\"", "other = \"Missing Editor\""),
+                "commits.input_aliases.other",
             ),
         ];
         for (text, key) in cases {
