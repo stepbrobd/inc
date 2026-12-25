@@ -3,36 +3,47 @@
 , fetchFromGitHub
 , pkg-config
 , libghostty-vt
+, versionCheckHook
 }:
 
-buildGoLatestModule {
+buildGoLatestModule (finalAttrs: {
   pname = "trex";
-  version = "0-unstable-2026-12-25";
+  version = "2026.1225.0";
+
+  __structuredAttrs = true;
+  __darwinAllowLocalNetworking = true;
 
   src = fetchFromGitHub {
     owner = "stepbrobd";
     repo = "trex";
-    rev = "b60c6d1699b14cfa8b090bd7423b5734a4ad90e1";
-    hash = "sha256-pQPs33RUrpMNExvcgSsU+5rDWHQEr979iUxmZQmzEc4=";
+    tag = "v${finalAttrs.version}";
+    hash = "sha256-pNF61Dau2k/TYpNIRdmZ58WnH8QE60i+fcvQ3fP3Zuw=";
   };
 
-  vendorHash = "sha256-7Aj7/MjmG/4SN1UoeqKAKWStBB9bb9mbATjFLZP/AKE=";
+  vendorHash = "sha256-VoeDggMqMv+y7RqpM8uVFTOAhOCX6jwk3PUug41beuI=";
 
   subPackages = [ "cmd/trex" ];
 
   nativeBuildInputs = [ pkg-config ];
   buildInputs = [ libghostty-vt ];
 
-  passthru = {
-    autobump = true;
-    autobumpArgs = [ "--version=branch" ];
-  };
+  ldflags = [
+    "-s"
+    "-X main.version=${finalAttrs.version}"
+  ];
+
+  doInstallCheck = true;
+  nativeInstallCheckInputs = [ versionCheckHook ];
+
+  passthru.autobump = true;
 
   meta = {
-    description = "Terminal client for Rex with tmux configuration support";
+    description = "Terminal client for Rex";
     homepage = "https://github.com/stepbrobd/trex";
+    changelog = "https://github.com/stepbrobd/trex/releases/tag/${finalAttrs.src.tag}";
     license = lib.licenses.mit;
+    maintainers = with lib.maintainers; [ stepbrobd ];
     mainProgram = "trex";
     platforms = lib.platforms.linux ++ lib.platforms.darwin;
   };
-}
+})
