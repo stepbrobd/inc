@@ -625,6 +625,11 @@ description = "forked from evanpurkhiser/things3-cloud"
 visibility = "public"
 archived = false
 
+[repo."trex"]
+description = "forked from resprit/trex"
+visibility = "public"
+archived = false
+
 [repo."tvix"]
 description = "forked from tvlfyi/tvix"
 visibility = "public"
