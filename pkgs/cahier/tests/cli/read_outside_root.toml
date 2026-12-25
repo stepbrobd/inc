@@ -1,0 +1,9 @@
+bin.name = "cahier"
+args = ["read", "--root", "tests/fixtures/wiki", "global/notes.md", "/dev/null"]
+env.inherit = false
+env.add.HOME = "/nonexistent/home"
+status.code = 2
+stdout = ""
+stderr = """
+/dev/null is outside the root
+"""

@@ -1,0 +1,18 @@
+bin.name = "cahier"
+args = [
+  "read",
+  "--root",
+  "tests/fixtures/wiki",
+  "--json",
+  "global/notes.md#names",
+  "global/notes.md#nope",
+]
+# the runner turns backslashes into slashes, so the escaped newlines of the text are wildcards
+env.inherit = false
+env.add.HOME = "/nonexistent/home"
+status.code = 1
+stdout = """
+{"path":"global/notes.md","title":"Notes on conventions","kind":"preference","status":null,"size":355,"lines":21,"start":15,"end":18,"text":"## Names[..]An entry joins its words with a bar, as in `fact_one.md`.[..]"}
+{"path":"global/notes.md","title":"Notes on conventions","kind":"preference","status":null,"size":355,"lines":21,"error":"global/notes.md has no section nope","outline":[{"id":"notes-on-conventions","heading_path":["Notes on conventions"],"start":12,"end":14,"size":25},{"id":"names","heading_path":["Notes on conventions","Names"],"start":15,"end":18,"size":69},{"id":"dates","heading_path":["Notes on conventions","Dates"],"start":19,"end":21,"size":84}],"more_headings":0}
+"""
+stderr = ""

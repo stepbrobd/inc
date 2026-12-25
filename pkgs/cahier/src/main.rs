@@ -22,11 +22,11 @@ fn main() -> ExitCode {
         Command::Fmt(args) => commands::fmt::run(&root, &config, cli.json, args),
         Command::Index(args) => commands::index::run(&root, &config, cli.json, args),
         Command::Commit(args) => commands::commit::run(&root, &config, cli.json, args),
+        Command::Read(args) => commands::read::run(&root, &config, cli.json, args),
         Command::Log(_)
         | Command::Hook(_)
         | Command::Find(_)
         | Command::Context(_)
-        | Command::Read(_)
         | Command::List(_)
         | Command::Tags(_)
         | Command::Sync(_)

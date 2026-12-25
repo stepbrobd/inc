@@ -1,0 +1,26 @@
+bin.name = "cahier"
+args = ["read", "--root", "tests/fixtures/wiki", "global/notes.md#nope"]
+env.inherit = false
+env.add.HOME = "/nonexistent/home"
+status.code = 1
+stdout = """
+== global/notes.md  Notes on conventions  [preference, 355 B, 21 lines]
+---
+title: Notes on conventions
+kind: preference
+project: null
+tags: [conventions, wiki]
+authors:
+  - Test Author
+  - vendor/model-1
+created: 2026-01-02
+updated: 2026-01-04
+---
+notes-on-conventions  lines 12-14  25 B
+  names  lines 15-18  69 B
+  dates  lines 19-21  84 B
+More: cahier read global/notes.md#id or cahier read global/notes.md --lines A-B or cahier read global/notes.md --full
+"""
+stderr = """
+global/notes.md has no section nope
+"""

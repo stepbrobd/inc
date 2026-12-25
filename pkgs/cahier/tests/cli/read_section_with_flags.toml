@@ -1,0 +1,16 @@
+bin.name = "cahier"
+args = [
+  "read",
+  "--root",
+  "tests/fixtures/wiki",
+  "projects/alpha/fact_one.md",
+  "global/notes.md#dates",
+  "--full",
+]
+env.inherit = false
+env.add.HOME = "/nonexistent/home"
+status.code = 2
+stdout = ""
+stderr = """
+global/notes.md#dates names a section, which takes neither --lines nor --full
+"""

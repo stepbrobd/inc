@@ -1,0 +1,40 @@
+bin.name = "cahier"
+args = [
+  "read",
+  "--root",
+  "tests/fixtures/wiki",
+  "projects/alpha/fact_one.md",
+  "global/notes.md#names",
+]
+env.inherit = false
+env.add.HOME = "/nonexistent/home"
+status.code = 0
+stdout = """
+== projects/alpha/fact_one.md  Retry limits  [fact, 258 B, 19 lines]
+---
+title: Retry limits
+kind: fact
+project: alpha
+tags: [alpha, retry]
+authors:
+  - vendor/model-1
+created: 2026-01-03
+updated: 2026-01-03
+---
+
+# Retry limits
+
+The client retries a failed request three times, then gives up.
+
+```toml
+[client]
+retries = 3
+```
+== global/notes.md  Notes on conventions  [preference, 355 B, 21 lines]
+## Names
+
+An entry joins its words with a bar, as in `fact_one.md`.
+
+Lines 15-18 of 21. More: cahier read global/notes.md#id or cahier read global/notes.md --lines A-B or cahier read global/notes.md --full
+"""
+stderr = ""
