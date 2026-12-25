@@ -8,6 +8,7 @@ pub mod exit;
 pub mod fmt;
 pub mod git;
 pub mod head;
+pub mod history;
 pub mod index;
 pub mod lock;
 pub mod message;

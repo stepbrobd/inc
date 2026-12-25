@@ -1,13 +1,13 @@
 use std::ffi::OsString;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, anyhow, bail};
+use anyhow::{Context, anyhow, bail, ensure};
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
@@ -445,6 +445,116 @@ fn drain(mut pipe: impl Read) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// One `git cat-file --batch` that reads objects on request for as long as it lives
+///
+/// A read has no time limit, unlike a call of [`Git::out`]. Dropping it closes both pipes, which ends git, and reaps
+/// git.
+pub struct Objects {
+    child: Child,
+    input: Option<ChildStdin>,
+    output: Option<BufReader<ChildStdout>>,
+    errors: Option<thread::JoinHandle<io::Result<Vec<u8>>>>,
+}
+
+const BATCH: [&str; 2] = ["cat-file", "--batch"];
+
+impl Git {
+    /// Starts a reader of objects, see [`Objects`]
+    pub fn objects(&self) -> anyhow::Result<Objects> {
+        let mut child = self
+            .build(&BATCH, &self.env, true)
+            .spawn()
+            .with_context(|| format!("Cannot start {}", command(&BATCH)))?;
+        let input = child.stdin.take().expect("stdin is piped");
+        let output = BufReader::new(child.stdout.take().expect("stdout is piped"));
+        let stderr = child.stderr.take().expect("stderr is piped");
+        // git writes little there, but a full pipe would stop it
+        let errors = thread::spawn(move || drain(stderr));
+        Ok(Objects {
+            child,
+            input: Some(input),
+            output: Some(output),
+            errors: Some(errors),
+        })
+    }
+}
+
+impl Objects {
+    /// The type and the bytes of the object `name`, `None` when the repository has no such object
+    pub fn read(&mut self, name: &str) -> anyhow::Result<Option<(String, Vec<u8>)>> {
+        // a name ends at the first newline, and git would read the rest as the next request
+        if name.contains('\n') {
+            bail!("{} cannot read the name {name:?}", command(&BATCH));
+        }
+        let (Some(input), Some(output)) = (self.input.as_mut(), self.output.as_mut()) else {
+            bail!("{} has ended", command(&BATCH));
+        };
+        let mut header = Vec::new();
+        let answered = writeln!(input, "{name}")
+            .and_then(|()| input.flush())
+            .and_then(|()| output.read_until(b'\n', &mut header));
+        if !matches!(answered, Ok(read) if read > 0) {
+            return Err(self.ended());
+        }
+        let header = String::from_utf8_lossy(&header);
+        let header = header.trim_end_matches('\n');
+        let size = match header.split(' ').collect::<Vec<_>>()[..] {
+            [_, "missing"] => return Ok(None),
+            [_, kind, size] => size
+                .parse::<usize>()
+                .ok()
+                .map(|size| (kind.to_owned(), size)),
+            _ => None,
+        };
+        let Some((kind, size)) = size else {
+            bail!(
+                "Unexpected header {header:?} from {} for {name}",
+                command(&BATCH)
+            );
+        };
+        // the object and the newline after it
+        let mut bytes = vec![0; size + 1];
+        if output.read_exact(&mut bytes).is_err() {
+            return Err(self.ended());
+        }
+        ensure!(
+            bytes.pop() == Some(b'\n'),
+            "{} printed no newline after {name}",
+            command(&BATCH)
+        );
+        Ok(Some((kind, bytes)))
+    }
+
+    // the error once git stopped answering, with its stderr, after which every read fails
+    fn ended(&mut self) -> anyhow::Error {
+        self.input = None;
+        self.output = None;
+        let status = self.child.wait();
+        let stderr = match self.errors.take().map(thread::JoinHandle::join) {
+            Some(Ok(Ok(bytes))) => String::from_utf8_lossy(&bytes).trim_end().to_owned(),
+            _ => String::new(),
+        };
+        match (status, stderr.is_empty()) {
+            (Err(err), _) => anyhow!(err).context(format!("Cannot wait for {}", command(&BATCH))),
+            (Ok(_), false) => anyhow!("{}: {stderr}", command(&BATCH)),
+            (Ok(status), true) => anyhow!("{} ended with {status}", command(&BATCH)),
+        }
+    }
+}
+
+impl Drop for Objects {
+    fn drop(&mut self) {
+        // git ends once its input closes, and a write to the closed output ends it as well
+        self.input = None;
+        self.output = None;
+        // nothing is left to report from a reader that is going away
+        let _ = self.child.wait();
+        if let Some(errors) = self.errors.take() {
+            let _ = errors.join();
+        }
+    }
+}
+
 // the call as a user would type it, for messages
 fn command(args: &[&str]) -> String {
     let mut line = String::from("git");
@@ -838,6 +948,54 @@ mod tests {
         let out = git.out(&["-c", ENV, "envp"], run).unwrap();
         assert_eq!(var(&out, "GIT_INDEX_FILE").as_deref(), Some("/x/index"));
         assert_eq!(var(&out, "LC_ALL").as_deref(), Some("C"));
+    }
+
+    // stores `bytes` as a blob and returns its id
+    fn blob(git: &Git, bytes: &[u8]) -> String {
+        let run = Run {
+            input: Some(bytes.to_vec()),
+            ..Run::default()
+        };
+        let out = git
+            .ok_bytes(&["hash-object", "-w", "--stdin"], run)
+            .unwrap();
+        String::from_utf8(out).unwrap().trim_end().to_owned()
+    }
+
+    #[test]
+    fn objects_are_read_on_request() {
+        let (_dir, git) = isolated();
+        git.ok(&["init", "-q"]).unwrap();
+        let small = blob(&git, b"one\n");
+        // far beyond a pipe buffer, and without a final newline
+        let large_bytes = b"0123456789abcdef".repeat(1 << 16);
+        let large = blob(&git, &large_bytes);
+        let mut objects = git.objects().unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                objects.read(&small).unwrap(),
+                Some(("blob".to_owned(), b"one\n".to_vec()))
+            );
+            assert_eq!(
+                objects.read(&large).unwrap(),
+                Some(("blob".to_owned(), large_bytes.clone()))
+            );
+        }
+        assert_eq!(objects.read(&"0".repeat(40)).unwrap(), None);
+        let err = format!("{:#}", objects.read("a\nb").unwrap_err());
+        assert!(err.contains(r#""a\nb""#), "{err}");
+        // the same reader still answers after a refused name
+        assert!(objects.read(&small).unwrap().is_some());
+    }
+
+    #[test]
+    fn objects_name_the_failure_of_git() {
+        // no repository, so git exits at once
+        let (_dir, git) = isolated();
+        let mut objects = git.objects().unwrap();
+        let err = format!("{:#}", objects.read(&"0".repeat(40)).unwrap_err());
+        assert!(err.contains("git cat-file --batch"), "{err}");
+        assert!(err.contains("not a git repository"), "{err}");
     }
 
     #[test]

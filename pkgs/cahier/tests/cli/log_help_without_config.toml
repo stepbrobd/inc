@@ -1,0 +1,21 @@
+bin.name = "cahier"
+args = ["log", "--help"]
+env.inherit = false
+env.add.HOME = "/nonexistent/home"
+status.code = 0
+stdout = """
+Check the messages, trailers and signatures of commits
+
+Usage: cahier log [OPTIONS] [RANGE]
+
+Arguments:
+  [RANGE]  Commits to check, <remote>/<branch>..HEAD by default
+
+Options:
+      --all          Check every commit of the branch
+      --deep         Also run check on the tree of each commit
+      --root <PATH>  Root of the wiki checkout, else $CAHIER_ROOT, else $HOME/Projects/cahier
+      --json         Print JSON
+  -h, --help         Print help
+"""
+stderr = ""

@@ -30,11 +30,12 @@ static SCHEME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z]+:").expect
 /// Checks the entry at `path` and returns it when it has no problem
 ///
 /// Bytes that are not UTF-8 give one problem and nothing else is checked. Line endings of `\r\n` give one problem,
-/// and the rest is checked with the `\r` of each removed.
+/// and the rest is checked with the `\r` of each removed. `known` says whether the snapshot holds a path, and it is
+/// asked only for the card of a component and for the targets of links.
 pub(super) fn validate(
     path: &str,
     bytes: &[u8],
-    known: &HashSet<&str>,
+    known: &mut dyn FnMut(&str) -> bool,
     cfg: &Config,
     spelling: &Spelling,
     problems: &mut Vec<Problem>,
@@ -139,7 +140,12 @@ fn is_subdir(dir: &str, cfg: &Config) -> bool {
     cfg.schema.kind_subdirs.values().any(|subdir| subdir == dir)
 }
 
-fn check_layout(layout: &Layout, known: &HashSet<&str>, cfg: &Config, out: &mut Report) {
+fn check_layout(
+    layout: &Layout,
+    known: &mut dyn FnMut(&str) -> bool,
+    cfg: &Config,
+    out: &mut Report,
+) {
     let patterns = &cfg.schema.patterns;
     let file = layout.file();
     if !patterns.file.is_match(file) {
@@ -166,7 +172,7 @@ fn check_layout(layout: &Layout, known: &HashSet<&str>, cfg: &Config, out: &mut 
                     out.push("kind subdirectories hold entries, not components");
                 }
                 let card = format!("projects/{}/{component}/readme.md", parts[1]);
-                if !known.contains(card.as_str()) {
+                if !known(&card) {
                     out.push(format!(
                         "{card} is missing, a component directory needs its own card"
                     ));
@@ -439,7 +445,13 @@ fn check_body(lines: &[&str], body: usize, cfg: &Config, out: &mut Report) {
     }
 }
 
-fn check_links(path: &str, lines: &[&str], body: usize, known: &HashSet<&str>, out: &mut Report) {
+fn check_links(
+    path: &str,
+    lines: &[&str],
+    body: usize,
+    known: &mut dyn FnMut(&str) -> bool,
+    out: &mut Report,
+) {
     let dir = path.rfind('/').map_or("", |at| &path[..at]);
     for (i, line) in lines.iter().enumerate().skip(body) {
         for caps in LINK.captures_iter(line) {
@@ -448,7 +460,7 @@ fn check_links(path: &str, lines: &[&str], body: usize, known: &HashSet<&str>, o
                 continue;
             }
             let file = target.split_once('#').map_or(target, |(file, _)| file);
-            if file.ends_with(".md") && !known.contains(resolve(dir, file).as_str()) {
+            if file.ends_with(".md") && !known(&resolve(dir, file)) {
                 out.push(format!("broken link {target} on line {}", i + 1));
             }
         }
@@ -545,9 +557,9 @@ mod tests {
     fn checked(path: &str, bytes: &[u8]) -> (Vec<String>, Option<Entry>) {
         let cfg = config();
         let spelling = Spelling::new(&cfg.prose).unwrap();
-        let known = HashSet::from([path]);
         let mut problems = Vec::new();
-        let entry = validate(path, bytes, &known, &cfg, &spelling, &mut problems);
+        let mut known = |target: &str| target == path;
+        let entry = validate(path, bytes, &mut known, &cfg, &spelling, &mut problems);
         for problem in &problems {
             assert_eq!(problem.level, Level::Error, "{problem}");
             assert_eq!(problem.path.as_deref(), Some(path), "{problem}");

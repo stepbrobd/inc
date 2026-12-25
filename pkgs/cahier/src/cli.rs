@@ -30,8 +30,6 @@ pub enum Command {
     Commit(CommitArgs),
     /// Check the messages, trailers and signatures of commits
     Log(LogArgs),
-    /// Run as a git hook
-    Hook(HookArgs),
     /// Search the sections of entries
     Find(FindArgs),
     /// Print the context for a session in a project
@@ -46,9 +44,6 @@ pub enum Command {
     Sync(SyncArgs),
     /// Print the sync state
     Status,
-    /// Measure search against a file of queries and expected entries
-    #[command(hide = true)]
-    Eval(EvalArgs),
 }
 
 #[derive(Debug, Args)]
@@ -121,28 +116,6 @@ pub struct LogArgs {
     /// Also run check on the tree of each commit
     #[arg(long)]
     pub deep: bool,
-}
-
-#[derive(Debug, Args)]
-pub struct HookArgs {
-    #[command(subcommand)]
-    pub hook: Hook,
-}
-
-#[derive(Debug, Subcommand)]
-pub enum Hook {
-    /// Check the message file of a commit-msg hook
-    CommitMsg(CommitMsgArgs),
-}
-
-#[derive(Debug, Args)]
-pub struct CommitMsgArgs {
-    /// Message file that git passes to the hook
-    pub file: PathBuf,
-
-    /// Rewrite the file with the fixes that can be made
-    #[arg(long)]
-    pub fix: bool,
 }
 
 #[derive(Debug, Args)]
@@ -271,16 +244,8 @@ fn parse_take(value: &str) -> Result<(String, Option<PathBuf>), String> {
     Ok((path.to_owned(), file))
 }
 
-#[derive(Debug, Args)]
-pub struct EvalArgs {
-    /// Tab-separated rows of query, expected path, baseline bytes and baseline empty flag
-    pub file: PathBuf,
-}
-
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use clap::CommandFactory;
     use clap::error::ErrorKind;
 
@@ -301,31 +266,6 @@ mod tests {
         assert_eq!(cli.root, Some(PathBuf::from("/srv/wiki")));
         assert!(cli.json);
         assert!(matches!(cli.command, Command::Check(_)));
-    }
-
-    #[test]
-    fn eval_is_hidden_and_parses() {
-        assert!(
-            Cli::command()
-                .find_subcommand("eval")
-                .unwrap()
-                .is_hide_set()
-        );
-        let cli = parse(&["eval", "pairs.tsv"]).unwrap();
-        assert!(matches!(cli.command, Command::Eval(a) if a.file == Path::new("pairs.tsv")));
-    }
-
-    #[test]
-    fn hook_commit_msg() {
-        let cli = parse(&["hook", "commit-msg", "msg.txt", "--fix"]).unwrap();
-        let Command::Hook(HookArgs {
-            hook: Hook::CommitMsg(args),
-        }) = cli.command
-        else {
-            panic!("expected hook commit-msg");
-        };
-        assert_eq!(args.file, PathBuf::from("msg.txt"));
-        assert!(args.fix);
     }
 
     #[test]

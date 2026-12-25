@@ -12,7 +12,6 @@ Commands:
   index    Write the index table
   commit   Commit named paths as one checked, signed commit
   log      Check the messages, trailers and signatures of commits
-  hook     Run as a git hook
   find     Search the sections of entries
   context  Print the context for a session in a project
   read     Print entries, sections or line ranges

@@ -23,7 +23,8 @@ use crate::head::{
     Changes, Guard, Moved, Scratch, Staged, branch, change, entries, failure, line, mark, records,
     rev, staged, unfinished,
 };
-use crate::message::{covers, harness_name, lint_message, model_id};
+use crate::history::{check_commit, person, scope_errors};
+use crate::message::{harness_name, lint_message, model_id};
 use crate::problem::Level;
 use crate::prose;
 use crate::snapshot::{INDEX, Snapshot, Target, below, missing, wanted};
@@ -705,11 +706,15 @@ impl Plan<'_> {
             )),
             Err(err) => result.errors.push(format!("after commit: {err:#}")),
         }
-        match check_landed(self.git, &sha, self.cfg) {
-            Ok((errors, warnings)) => {
-                let after = |found: String| format!("after commit: {found}");
-                result.errors.extend(errors.into_iter().map(after));
-                result.warnings.extend(warnings.into_iter().map(after));
+        match check_commit(self.git, &sha, false, self.cfg) {
+            Ok(problems) => {
+                for problem in problems {
+                    let found = format!("after commit: {problem}");
+                    match problem.level {
+                        Level::Error => result.errors.push(found),
+                        Level::Warning => result.warnings.push(found),
+                    }
+                }
             }
             Err(err) => result.errors.push(format!("after commit: {err:#}")),
         }
@@ -775,27 +780,6 @@ fn copy_back(path: &Path, raw: &[u8], text: &str) -> anyhow::Result<bool> {
     Ok(now()?.as_deref() == Some(text.as_bytes()))
 }
 
-// the scopes that name no file of `files`, and the files no scope covers apart from the generated index
-fn scope_errors(scopes: &[String], files: &[String]) -> Vec<String> {
-    let mut errors: Vec<String> = scopes
-        .iter()
-        .filter(|scope| !files.iter().any(|file| covers(scope, file)))
-        .map(|scope| format!("scope {scope} names nothing the commit changes"))
-        .collect();
-    let uncovered: Vec<&str> = files
-        .iter()
-        .map(String::as_str)
-        .filter(|file| *file != INDEX && !scopes.iter().any(|scope| covers(scope, file)))
-        .collect();
-    if !uncovered.is_empty() {
-        errors.push(format!(
-            "no scope covers {}, add its path to the scope or commit it on its own",
-            uncovered.join(", ")
-        ));
-    }
-    errors
-}
-
 // reports an author or committer other than the configured identity, before a commit carries it
 fn check_identity(git: &Git, cfg: &Commits, errors: &mut Vec<String>) -> anyhow::Result<()> {
     for variable in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
@@ -815,60 +799,6 @@ fn check_identity(git: &Git, cfg: &Commits, errors: &mut Vec<String>) -> anyhow:
         }
     }
     Ok(())
-}
-
-// `Name <email>` and the unix time of an author or committer line
-fn person(line: &str) -> anyhow::Result<(&str, i64)> {
-    let parsed = line.rfind('>').and_then(|end| {
-        let time = line[end + 1..].split_whitespace().next()?;
-        Some((&line[..=end], time.parse().ok()?))
-    });
-    parsed.with_context(|| format!("Unexpected identity {line:?}"))
-}
-
-// checks the commit as it was stored, its identities, signature, parents, message and scopes, and returns the
-// errors and the warnings
-fn check_landed(git: &Git, sha: &str, cfg: &Config) -> anyhow::Result<(Vec<String>, Vec<String>)> {
-    let raw = git.ok(&["cat-file", "commit", sha])?;
-    let (head, message) = raw
-        .split_once("\n\n")
-        .with_context(|| format!("Commit {sha} has no message"))?;
-    let (mut errors, mut warnings) = (Vec::new(), Vec::new());
-    let lint = lint_message(message, cfg);
-    for problem in lint.problems {
-        match problem.level {
-            Level::Error => errors.push(problem.msg),
-            Level::Warning => warnings.push(problem.msg),
-        }
-    }
-    let mut parents = Vec::new();
-    let mut signed = false;
-    for line in head.lines() {
-        let (key, value) = line.split_once(' ').unwrap_or((line, ""));
-        match key {
-            "author" | "committer" => {
-                let (id, time) = person(value)?;
-                let retired = cfg.commits.retired.get(id);
-                if id != cfg.commits.identity && retired.is_none_or(|until| time >= *until) {
-                    errors.push(format!("{key} is {id}, not {}", cfg.commits.identity));
-                }
-            }
-            "parent" => parents.push(value),
-            "gpgsig" | "gpgsig-sha256" => signed = true,
-            _ => {}
-        }
-    }
-    if !signed {
-        errors.push("commit is not signed".to_owned());
-    }
-    let [parent] = parents[..] else {
-        errors.push(format!("commit has {} parents, not one", parents.len()));
-        return Ok((errors, warnings));
-    };
-    if let Some(scopes) = lint.scopes {
-        errors.extend(scope_errors(&scopes, &changed(git, parent, sha)?));
-    }
-    Ok((errors, warnings))
 }
 
 // `text` without its first `n` lines

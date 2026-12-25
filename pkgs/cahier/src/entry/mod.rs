@@ -4,7 +4,7 @@ pub mod frontmatter;
 pub mod spelling;
 mod validate;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Context;
 
@@ -48,22 +48,112 @@ pub struct Checked {
 /// Checks every entry of `snapshot`, one entry after another in the order of [`paths`], then the names of ideas
 pub fn check(snapshot: &Snapshot, cfg: &Config) -> anyhow::Result<Checked> {
     let spelling = Spelling::new(&cfg.prose)?;
-    let paths = paths(snapshot);
-    // every file is a link target, whether it passes or not
-    let known: HashSet<&str> = paths.iter().copied().collect();
-    let mut checked = Checked::default();
-    for &path in &paths {
+    each(&paths(snapshot), |path, known, problems| {
         let bytes = snapshot
             .bytes(path)
             .with_context(|| format!("The snapshot lists {path} without its bytes"))?;
-        if let Some(entry) =
-            validate::validate(path, bytes, &known, cfg, &spelling, &mut checked.problems)
-        {
+        Ok(validate::validate(
+            path, bytes, known, cfg, &spelling, problems,
+        ))
+    })
+}
+
+// checks each of `paths` in the given order through `one`, which validates a path and learns from `known` whether
+// another path is among them, then the names of ideas
+fn each(
+    paths: &[&str],
+    mut one: impl FnMut(
+        &str,
+        &mut dyn FnMut(&str) -> bool,
+        &mut Vec<Problem>,
+    ) -> anyhow::Result<Option<Entry>>,
+) -> anyhow::Result<Checked> {
+    // every file is a link target, whether it passes or not
+    let known: HashSet<&str> = paths.iter().copied().collect();
+    let mut checked = Checked::default();
+    for &path in paths {
+        let mut held = |target: &str| known.contains(target);
+        if let Some(entry) = one(path, &mut held, &mut checked.problems)? {
             checked.entries.push(entry);
         }
     }
-    checked.problems.extend(validate::name_clashes(&paths));
+    checked.problems.extend(validate::name_clashes(paths));
     Ok(checked)
+}
+
+/// [`check`] of one tree after another, which validates a file again only when its blob changed or a path it looks
+/// for appeared or went away
+pub struct Checker<'a> {
+    cfg: &'a Config,
+    spelling: Spelling,
+    /// The last validation of each path of the last tree
+    seen: HashMap<String, Seen>,
+}
+
+// the validation of one blob at one path
+struct Seen {
+    blob: String,
+    /// The paths the validation asked for, each with whether the tree held it
+    asked: Vec<(String, bool)>,
+    problems: Vec<Problem>,
+}
+
+impl<'a> Checker<'a> {
+    pub fn new(cfg: &'a Config) -> anyhow::Result<Checker<'a>> {
+        Ok(Checker {
+            cfg,
+            spelling: Spelling::new(&cfg.prose)?,
+            seen: HashMap::new(),
+        })
+    }
+
+    /// The problems [`check`] finds in the snapshot whose files are `blobs`, pairs of a path and a blob id, where
+    /// `read` gives the bytes of a blob
+    pub fn check(
+        &mut self,
+        blobs: &[(&str, &str)],
+        mut read: impl FnMut(&str) -> anyhow::Result<Vec<u8>>,
+    ) -> anyhow::Result<Vec<Problem>> {
+        let by_path: HashMap<&str, &str> = blobs.iter().copied().collect();
+        let mut paths: Vec<&str> = by_path.keys().copied().collect();
+        sort_paths(&mut paths);
+        let Checker {
+            cfg,
+            spelling,
+            seen,
+        } = self;
+        let checked = each(&paths, |path, known, problems| {
+            let blob = by_path[path];
+            let current = seen.get(path).is_some_and(|old| {
+                old.blob == blob
+                    && old
+                        .asked
+                        .iter()
+                        .all(|(target, held)| known(target) == *held)
+            });
+            if !current {
+                let bytes = read(blob)?;
+                let (mut asked, mut found) = (Vec::new(), Vec::new());
+                let mut record = |target: &str| {
+                    let held = known(target);
+                    asked.push((target.to_owned(), held));
+                    held
+                };
+                validate::validate(path, &bytes, &mut record, cfg, spelling, &mut found);
+                let seen_now = Seen {
+                    blob: blob.to_owned(),
+                    asked,
+                    problems: found,
+                };
+                seen.insert(path.to_owned(), seen_now);
+            }
+            problems.extend(seen[path].problems.iter().cloned());
+            // the caller wants the problems alone
+            Ok(None)
+        })?;
+        seen.retain(|path, _| by_path.contains_key(path.as_str()));
+        Ok(checked.problems)
+    }
 }
 
 /// The paths of `snapshot` in the order [`check`] reports them, by UTF-16 code units
@@ -178,6 +268,96 @@ mod tests {
         let text = ENTRY.replace("status: active", "status: open");
         let (entry, _) = metadata("global/notes.md", &text, &cfg).unwrap();
         assert_eq!(entry.status, None);
+    }
+
+    fn valid(project: &str, body: &str) -> String {
+        format!(
+            "---\ntitle: T\nkind: fact\nproject: {project}\ntags: [t]\nauthors:\n  - Test Author\ncreated: 2026-01-02\nupdated: 2026-01-02\n---\n\n{body}\n"
+        )
+    }
+
+    #[test]
+    fn checker_matches_check_and_reads_only_what_changed() {
+        let cfg = config();
+        let dir = tempfile::TempDir::new().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let remove = |path: &str| std::fs::remove_file(dir.path().join(path)).unwrap();
+        let mut checker = Checker::new(&cfg).unwrap();
+        // each step changes the worktree and names the files the checker has to read again
+        let steps: [(&dyn Fn(), &[&str]); 5] = [
+            (
+                &|| {
+                    write("global/a.md", &valid("null", "[b](b.md)"));
+                    write("projects/alpha/readme.md", &valid("alpha", "x"));
+                    write("projects/alpha/pkgs/tool/x.md", &valid("alpha", "x"));
+                    write("ideas/alpha/readme.md", &valid("alpha", "x"));
+                },
+                &[
+                    "global/a.md",
+                    "ideas/alpha/readme.md",
+                    "projects/alpha/pkgs/tool/x.md",
+                    "projects/alpha/readme.md",
+                ],
+            ),
+            // the link target and the card appear, so the files that look for them are read again
+            (
+                &|| {
+                    write("global/b.md", &valid("null", "x"));
+                    write("projects/alpha/pkgs/tool/readme.md", &valid("alpha", "x"));
+                },
+                &[
+                    "global/a.md",
+                    "global/b.md",
+                    "projects/alpha/pkgs/tool/readme.md",
+                    "projects/alpha/pkgs/tool/x.md",
+                ],
+            ),
+            (
+                &|| write("global/b.md", &valid("null", "y")),
+                &["global/b.md"],
+            ),
+            (&|| {}, &[]),
+            (&|| remove("global/b.md"), &["global/a.md"]),
+        ];
+        for (at, (change, expected)) in steps.iter().enumerate() {
+            change();
+            let snapshot = Snapshot::from_worktree(dir.path(), &cfg).unwrap();
+            // the path and the text stand for the blob id, so that each read names its path
+            let ids: Vec<(&str, String)> = snapshot
+                .paths()
+                .map(|path| {
+                    let text = std::str::from_utf8(snapshot.bytes(path).unwrap()).unwrap();
+                    (path, format!("{path}\0{text}"))
+                })
+                .collect();
+            let blobs: Vec<(&str, &str)> =
+                ids.iter().map(|(path, id)| (*path, id.as_str())).collect();
+            let mut read = Vec::new();
+            let found = checker
+                .check(&blobs, |blob| {
+                    let (path, text) = blob.split_once('\0').unwrap();
+                    read.push(path.to_owned());
+                    Ok(text.as_bytes().to_vec())
+                })
+                .unwrap();
+            assert_eq!(found, check(&snapshot, &cfg).unwrap().problems, "step {at}");
+            read.sort();
+            assert_eq!(read, *expected, "step {at}");
+            // the idea shares its name with the project throughout
+            let shown: Vec<String> = found.iter().map(Problem::to_string).collect();
+            let has = |fragment: &str| shown.iter().any(|problem| problem.contains(fragment));
+            assert!(has("idea shares its name"), "step {at}: {shown:?}");
+            assert_eq!(
+                has("broken link b.md"),
+                at == 0 || at == 4,
+                "step {at}: {shown:?}"
+            );
+            assert_eq!(has("needs its own card"), at == 0, "step {at}: {shown:?}");
+        }
     }
 
     #[test]
