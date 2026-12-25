@@ -1,0 +1,9 @@
+bin.name = "cahier"
+args = ["check"]
+env.inherit = false
+env.add.HOME = "/nonexistent/home"
+status.code = 2
+stdout = ""
+stderr = """
+Cannot read /nonexistent/home/Projects/cahier/cahier.toml: No such file or directory (os error 2)
+"""

@@ -1,0 +1,10 @@
+bin.name = "cahier"
+args = ["check", "--root", "tests/fixtures/wiki"]
+env.inherit = false
+env.add.HOME = "/nonexistent/home"
+env.add.CAHIER_ROOT = "tests/fixtures/missing"
+status.code = 1
+stdout = ""
+stderr = """
+Not implemented yet
+"""

@@ -53,7 +53,7 @@ pub enum Command {
 
 #[derive(Debug, Args)]
 pub struct CheckArgs {
-    /// Rewrite American spellings to British ones outside code
+    /// Rewrite British spellings to American ones outside code
     #[arg(long)]
     pub fix_spelling: bool,
 }
