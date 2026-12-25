@@ -6,7 +6,7 @@ env.inherit = false
 env.add.HOME = "."
 status.code = 0
 stdout = """
-Only in stale or superseded entries: walrus
+Only in stale or superseded entries: walrus (--status any)
 No matches.
 1 stale or superseded entries also match: --status any
 """

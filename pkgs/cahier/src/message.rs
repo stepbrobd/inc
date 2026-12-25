@@ -353,8 +353,7 @@ fn is_provenance(body: &[String]) -> bool {
 
 /// Checks the subject, the scopes, the body and the trailers of the message `text`
 ///
-/// `text` is the message as git stores it, every line of it part of the message. A caller that reads a message file
-/// for a commit-msg hook first removes the comment lines and everything from the scissors line on.
+/// `text` is the message as git stores it, every line of it part of the message, one that starts with `#` included.
 ///
 /// Line endings of `\r\n` are one fixable problem, and whitespace at the end of a line another, as git removes it
 /// from a message. The rules after them check the text with both fixed. Blank lines after the last line are no

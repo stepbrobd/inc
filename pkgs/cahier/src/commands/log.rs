@@ -1,16 +1,14 @@
 //! `cahier log`
 
-use std::collections::HashMap;
 use std::path::Path;
 
-use anyhow::Context;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 use crate::cli::LogArgs;
-use crate::commands::check::{Shown, shown};
+use crate::commands::check::shown;
 use crate::config::Config;
 use crate::exit::Exit;
-use crate::git::{Git, Run};
+use crate::git::Git;
 use crate::head::rev;
 use crate::history::{self, BadRange, Range};
 use crate::problem::{Level, Problem};
@@ -28,10 +26,12 @@ struct Report<'a> {
 struct Found<'a> {
     sha: &'a str,
     subject: &'a str,
-    problems: Vec<Shown<'a>>,
-    /// The problems as the text output prints them
-    #[serde(skip)]
-    listed: &'a [Problem],
+    #[serde(serialize_with = "as_shown")]
+    problems: &'a [Problem],
+}
+
+fn as_shown<S: Serializer>(problems: &[Problem], serializer: S) -> Result<S::Ok, S::Error> {
+    shown(problems).serialize(serializer)
 }
 
 /// Checks the commits of the range, see [`history::check_range`], and fails on any error
@@ -63,29 +63,19 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &LogArgs) -> anyhow::Res
         Err(err) => return Err(err),
     };
     let count = |level: Level| {
-        let problems = checked.iter().flat_map(|(_, problems)| problems);
+        let problems = checked.iter().flat_map(|commit| &commit.problems);
         problems.filter(|problem| problem.level == level).count()
     };
     let (errors, warnings) = (count(Level::Error), count(Level::Warning));
-    let failed: Vec<&(String, Vec<Problem>)> = checked
+    let commits = checked
         .iter()
-        .filter(|(_, problems)| !problems.is_empty())
-        .collect();
-    let subjects = subjects(&git, failed.iter().map(|(sha, _)| sha.as_str()))?;
-    let commits = failed
-        .iter()
-        .map(|(sha, problems)| {
-            let subject = subjects
-                .get(sha)
-                .with_context(|| format!("git log printed no subject for {sha}"))?;
-            Ok(Found {
-                sha,
-                subject,
-                problems: shown(problems),
-                listed: problems,
-            })
+        .filter(|commit| !commit.problems.is_empty())
+        .map(|commit| Found {
+            sha: &commit.sha,
+            subject: &commit.subject,
+            problems: &commit.problems,
         })
-        .collect::<anyhow::Result<Vec<_>>>()?;
+        .collect();
     let report = Report {
         checked: checked.len(),
         errors,
@@ -105,7 +95,7 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &LogArgs) -> anyhow::Res
 fn print_text(report: &Report) {
     for found in &report.commits {
         println!("{} {}", &found.sha[..8], found.subject);
-        for problem in found.listed {
+        for problem in found.problems {
             let level = match problem.level {
                 Level::Error => "error",
                 Level::Warning => "warning",
@@ -117,39 +107,4 @@ fn print_text(report: &Report) {
         "{} commits checked, {} errors, {} warnings",
         report.checked, report.errors, report.warnings
     );
-}
-
-// the subject of each of `shas`, by full id, from one git log
-fn subjects<'a>(
-    git: &Git,
-    shas: impl Iterator<Item = &'a str>,
-) -> anyhow::Result<HashMap<String, String>> {
-    let input: String = shas.map(|sha| format!("{sha}\n")).collect();
-    if input.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let run = Run {
-        input: Some(input.into_bytes()),
-        ..Run::default()
-    };
-    let args = [
-        "log",
-        "--no-walk=unsorted",
-        "--stdin",
-        "--no-show-signature",
-        "-z",
-        "--format=%H %s",
-    ];
-    let out = git.ok_bytes(&args, run)?;
-    out.split(|&b| b == 0)
-        .filter(|record| !record.is_empty())
-        .map(|record| {
-            // for display only, so a subject that is not UTF-8 is shown with replacement characters
-            let record = String::from_utf8_lossy(record);
-            let (sha, subject) = record
-                .split_once(' ')
-                .with_context(|| format!("Unexpected line {record:?} from git log"))?;
-            Ok((sha.to_owned(), subject.to_owned()))
-        })
-        .collect()
 }

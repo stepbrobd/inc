@@ -21,7 +21,7 @@ pub fn write(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     write_if(path, bytes, || Ok(true)).map(|_| ())
 }
 
-/// Writes like [`write`] when `still` answers true, and returns its answer
+/// Writes like [`write()`] when `still` answers true, and returns its answer
 ///
 /// `still` runs once the new content is on the disk and right before the rename, the one step after it. A change
 /// of `path` that `still` looks for is therefore missed only when it falls between the two, which no call on a path

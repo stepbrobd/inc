@@ -105,8 +105,12 @@ pub struct CommitArgs {
 
 #[derive(Debug, Args)]
 pub struct LogArgs {
-    /// Commits to check, <remote>/<branch>..HEAD by default
-    #[arg(value_name = "RANGE", conflicts_with = "all")]
+    // no doc comment, since rustdoc reads the placeholders as HTML
+    #[arg(
+        value_name = "RANGE",
+        conflicts_with = "all",
+        help = "Commits to check, <remote>/<branch>..HEAD by default"
+    )]
     pub range: Option<String>,
 
     /// Check every commit of the branch

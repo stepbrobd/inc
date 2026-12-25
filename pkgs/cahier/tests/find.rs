@@ -554,7 +554,7 @@ fn find_unknown_filters_are_usage_errors() {
 fn find_counts_hidden_entries() {
     let repo = fixture();
     let note = "1 stale or superseded entries also match: --status any\n";
-    let only = |word: &str| format!("Only in stale or superseded entries: {word}\n");
+    let only = |word: &str| format!("Only in stale or superseded entries: {word} (--status any)\n");
     let out = stdout(&repo.cahier(&["find", "protocol"]));
     assert_eq!(out, format!("{}No matches.\n{note}", only("protocol")));
     let out = stdout(&repo.cahier(&["find", "attempts"]));

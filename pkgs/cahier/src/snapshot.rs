@@ -6,7 +6,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use anyhow::{Context, anyhow, bail, ensure};
+use anyhow::{Context, anyhow, bail};
 
 use crate::config::Config;
 use crate::git::{Git, Run};
@@ -54,7 +54,8 @@ impl Snapshot {
             &["ls-tree", "-r", "-z", "--full-tree", tree],
             Run::default(),
         )?;
-        let mut blobs = Vec::new();
+        let mut objects = git.objects()?;
+        let mut files = BTreeMap::new();
         for record in listing.split(|&b| b == 0).filter(|r| !r.is_empty()) {
             let Some((meta, path)) = split_once(record, b'\t') else {
                 bail!(
@@ -73,21 +74,13 @@ impl Snapshot {
                 bail!("Unexpected entry from git ls-tree {tree} for {path}: {meta:?}");
             };
             if kind == "blob" && mode != SYMLINK && wanted(path, cfg) {
-                blobs.push((path.to_owned(), oid.to_owned()));
+                let (_, bytes) = objects
+                    .read(oid)?
+                    .with_context(|| format!("Object {oid} of {path} is missing"))?;
+                files.insert(path.to_owned(), bytes);
             }
         }
-        if blobs.is_empty() {
-            return Ok(Snapshot::default());
-        }
-        let input: String = blobs.iter().map(|(_, oid)| format!("{oid}\n")).collect();
-        let run = Run {
-            input: Some(input.into_bytes()),
-            ..Run::default()
-        };
-        let batch = git.ok_bytes(&["cat-file", "--batch", "--buffer"], run)?;
-        Ok(Snapshot {
-            files: parse_batch(&batch, blobs)?,
-        })
+        Ok(Snapshot { files })
     }
 
     /// Paths in byte order
@@ -201,38 +194,6 @@ fn child(parent: &str, name: &OsStr) -> anyhow::Result<String> {
 fn split_once(bytes: &[u8], at: u8) -> Option<(&[u8], &[u8])> {
     let i = bytes.iter().position(|&b| b == at)?;
     Some((&bytes[..i], &bytes[i + 1..]))
-}
-
-// the output of `git cat-file --batch` for `blobs`, read by the sizes it declares
-fn parse_batch(
-    mut data: &[u8],
-    blobs: Vec<(String, String)>,
-) -> anyhow::Result<BTreeMap<String, Vec<u8>>> {
-    let mut files = BTreeMap::new();
-    for (path, oid) in blobs {
-        let Some((header, rest)) = split_once(data, b'\n') else {
-            bail!("git cat-file --batch ended before {oid} of {path}");
-        };
-        let header = String::from_utf8_lossy(header);
-        let size = match header.split(' ').collect::<Vec<_>>()[..] {
-            [id, "missing"] if id == oid => bail!("Object {oid} of {path} is missing"),
-            [id, "blob", size] if id == oid => size.parse::<usize>().with_context(|| {
-                format!("Unexpected size {size:?} from git cat-file for {path}")
-            })?,
-            _ => bail!("Unexpected header {header:?} from git cat-file for {oid} of {path}"),
-        };
-        ensure!(
-            rest.len() > size && rest[size] == b'\n',
-            "git cat-file --batch ended inside {oid} of {path}"
-        );
-        files.insert(path, rest[..size].to_vec());
-        data = &rest[size + 1..];
-    }
-    ensure!(
-        data.is_empty(),
-        "git cat-file --batch printed more than the objects asked for"
-    );
-    Ok(files)
 }
 
 /// What a path given by a caller names below the root, as a repository path

@@ -4,6 +4,7 @@ pub mod analyzer;
 pub mod cache;
 pub mod query;
 pub mod schema;
+mod words;
 
 use std::env;
 use std::fs;

@@ -15,12 +15,13 @@ const LISTED_BYTES: usize = 600;
 /// the page is shown at any size.
 pub fn find_text(found: &Found, q: &FindQuery, max_bytes: usize) -> String {
     let expanded: Vec<String> = found.expanded.iter().map(expansion).collect();
-    let mut out = listed("Not found exactly", &expanded);
+    let mut out = listed("Not found exactly", &expanded, "");
     out.push_str(&listed(
         "Only in stale or superseded entries",
         &found.only_hidden,
+        " (--status any)",
     ));
-    out.push_str(&listed("Closest tags", &found.suggestions));
+    out.push_str(&listed("Closest tags", &found.suggestions, ""));
     if found.total_entries == 0 {
         out.push_str("No matches.\n");
         out.push_str(&hidden(found));
@@ -135,8 +136,8 @@ fn expansion(Expanded { word, searched }: &Expanded) -> String {
     }
 }
 
-// one line of `words`, none without any
-fn listed(what: &str, words: &[String]) -> String {
+// one line of `words` that ends with `note` even when the words are cut, none without any
+fn listed(what: &str, words: &[String], note: &str) -> String {
     if words.is_empty() {
         return String::new();
     }
@@ -145,7 +146,7 @@ fn listed(what: &str, words: &[String]) -> String {
         line.truncate(line.floor_char_boundary(LISTED_BYTES));
         line.push_str("...");
     }
-    line + "\n"
+    line + note + "\n"
 }
 
 #[cfg(test)]
@@ -181,6 +182,13 @@ mod tests {
             suggestions: Vec::new(),
             next_offset: None,
         }
+    }
+
+    #[test]
+    fn a_cut_line_keeps_its_note() {
+        let out = find_text(&found(1, 1, 300), &FindQuery::default(), 4096);
+        let line = out.lines().next().unwrap();
+        assert!(line.ends_with("yyy... (--status any)"), "{line}");
     }
 
     // the last page of sections and of entries, with texts that end at every distance from the limit

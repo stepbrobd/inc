@@ -39,6 +39,13 @@ pub struct Schema {
     pub patterns: Patterns,
 }
 
+impl Schema {
+    /// Whether `author` of an entry names an llm, as `vendor/model-id`
+    pub fn is_llm_author(&self, author: &str) -> bool {
+        self.patterns.model_author.is_match(author)
+    }
+}
+
 /// Patterns of names in paths and frontmatter
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]

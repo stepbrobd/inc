@@ -359,3 +359,29 @@ fn llm_author_without_trailer_warns() {
     repo.commit_all(&format!("{SUBJECT}\n\n{TRAILER}"));
     expect(&repo.cahier(&["log", "HEAD~1..HEAD"]), 0, "0 warnings");
 }
+
+#[test]
+fn renamed_entry_adds_no_llm_author() {
+    let repo = wiki();
+    let text = entry("vendor/model-1", "The test writes this line.");
+    repo.write(TEST, &text);
+    repo.commit_all(&format!("{SUBJECT}\n\n{TRAILER}"));
+    repo.git(&["mv", TEST, TARGET]);
+    repo.commit_all("projects/alpha: rename a test");
+    expect(&repo.cahier(&["log", "HEAD~1..HEAD"]), 0, "0 warnings");
+    // a copy is a new entry
+    repo.write(TEST, &text);
+    repo.commit_all("projects/alpha: copy a test");
+    let out = repo.cahier(&["log", "HEAD~1..HEAD"]);
+    expect(&out, 0, "warning: adds llm author vendor/model-1 without");
+}
+
+#[test]
+fn subject_of_several_lines_is_shown_on_one() {
+    let repo = wiki();
+    repo.write(TEST, &entry("Test Author", "The test writes this line."));
+    let sha = repo.commit_all("projects/alpha: record\na test\n\nA body.");
+    let out = repo.cahier(&["log", "HEAD~1..HEAD"]);
+    expect(&out, 1, &label(&sha, SUBJECT));
+    assert_eq!(repo.git(&["log", "-1", "--format=%s"]).trim_end(), SUBJECT);
+}

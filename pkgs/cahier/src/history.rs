@@ -1,7 +1,7 @@
 //! Checks of existing commits: the message, the identities, the signature, the parents, the scopes against the
 //! changed paths, the llm authors an entry gains and, when deep, every entry of the tree
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 use anyhow::{Context, bail, ensure};
@@ -58,6 +58,16 @@ impl fmt::Display for BadRange {
 
 impl std::error::Error for BadRange {}
 
+/// A commit [`check_range`] checked
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedCommit {
+    /// The full id
+    pub sha: String,
+    /// The lines up to the first blank one as one line, as git log shows them
+    pub subject: String,
+    pub problems: Vec<Problem>,
+}
+
 /// The problems of the commit `sha`, see [`check_range`]
 pub fn check_commit(
     git: &Git,
@@ -65,20 +75,20 @@ pub fn check_commit(
     deep: bool,
     cfg: &Config,
 ) -> anyhow::Result<Vec<Problem>> {
-    let (_, problems) = check_all(git, &[sha.to_owned()], deep, cfg)?
+    let checked = check_all(git, &[sha.to_owned()], deep, cfg)?
         .pop()
         .expect("one result per commit");
-    Ok(problems)
+    Ok(checked.problems)
 }
 
-/// The commits of `range`, oldest first, each with its full id and its problems
+/// The commits of `range`, oldest first, each with its problems
 ///
 /// A commit is checked for the problems of [`lint_message`], an author or committer other than the configured
 /// identity or a retired one before its date, a missing signature, where a `gpgsig` header counts and nothing is
 /// verified, more than one parent, scopes that name no changed path and changed paths no scope covers, and, as a
-/// warning, an llm author an entry lists that it did not list before, without a trailer. The changes of a commit are
-/// those against its parent, every path for a root commit, and none for a merge. `deep` also runs
-/// [`crate::entry::check`] on its tree, without the generated index.
+/// warning, an llm author an entry lists that it did not list before, without a trailer. An entry that only moved to
+/// another path lists nothing new. The changes of a commit are those against its parent, every path for a root
+/// commit, and none for a merge. `deep` also runs [`crate::entry::check`] on its tree, without the generated index.
 ///
 /// The error is a [`BadRange`] when git cannot list `range`.
 pub fn check_range(
@@ -86,7 +96,7 @@ pub fn check_range(
     range: Range,
     deep: bool,
     cfg: &Config,
-) -> anyhow::Result<Vec<(String, Vec<Problem>)>> {
+) -> anyhow::Result<Vec<CheckedCommit>> {
     let revision = match &range {
         Range::Between(range) => range.as_str(),
         Range::All => "HEAD",
@@ -112,7 +122,7 @@ fn check_all(
     shas: &[String],
     deep: bool,
     cfg: &Config,
-) -> anyhow::Result<Vec<(String, Vec<Problem>)>> {
+) -> anyhow::Result<Vec<CheckedCommit>> {
     if shas.is_empty() {
         return Ok(Vec::new());
     }
@@ -157,10 +167,8 @@ fn check_all(
     diffs
         .into_iter()
         .map(|(sha, changes)| {
-            let problems = walk
-                .check(&sha, &changes)
-                .with_context(|| format!("Cannot check commit {sha}"))?;
-            Ok((sha, problems))
+            walk.check(&sha, &changes)
+                .with_context(|| format!("Cannot check commit {sha}"))
         })
         .collect()
 }
@@ -182,7 +190,7 @@ struct Deep<'a> {
 }
 
 impl Walk<'_> {
-    fn check(&mut self, sha: &str, changes: &[Change]) -> anyhow::Result<Vec<Problem>> {
+    fn check(&mut self, sha: &str, changes: &[Change]) -> anyhow::Result<CheckedCommit> {
         let cfg = self.cfg;
         let raw = String::from_utf8(read(&mut self.objects, sha, "commit")?)
             .context("The commit is not UTF-8")?;
@@ -237,17 +245,31 @@ impl Walk<'_> {
             problems.push(problem(Level::Warning, msg));
         }
         problems.extend(self.check_tree(sha, &parents, changes)?);
-        Ok(problems)
+        Ok(CheckedCommit {
+            sha: sha.to_owned(),
+            subject: subject(message),
+            problems,
+        })
     }
 
-    // the model authors that the changed entries list and did not list before, in the order found
+    // the llm authors that the changed entries list and did not list before, in the order found
     fn added_models(&mut self, changes: &[Change]) -> anyhow::Result<Vec<String>> {
+        let entries: Vec<&Change> = changes
+            .iter()
+            .filter(|change| wanted(&change.path, self.cfg))
+            .collect();
+        let before: HashSet<&str> = entries
+            .iter()
+            .filter_map(|change| change.old.as_ref().filter(|old| is_file(old)))
+            .map(|old| old.oid.as_str())
+            .collect();
         let mut added = Vec::new();
-        for change in changes {
+        for change in entries {
             let Some(new) = change.new.as_ref().filter(|new| is_file(new)) else {
                 continue;
             };
-            if !wanted(&change.path, self.cfg) {
+            // a renamed entry is an old blob at a new path
+            if before.contains(new.oid.as_str()) {
                 continue;
             }
             let before = match change.old.as_ref().filter(|old| is_file(old)) {
@@ -308,6 +330,17 @@ impl Walk<'_> {
     }
 }
 
+// the subject of `message` as the `%s` of git log prints it
+fn subject(message: &str) -> String {
+    let lines: Vec<&str> = message
+        .lines()
+        .map(str::trim_ascii_end)
+        .skip_while(|line| line.is_empty())
+        .take_while(|line| !line.is_empty())
+        .collect();
+    lines.join(" ")
+}
+
 fn problem(level: Level, msg: String) -> Problem {
     Problem {
         level,
@@ -345,7 +378,7 @@ fn model_authors(path: &str, bytes: &[u8], cfg: &Config) -> Vec<String> {
         Some(Value::List(authors)) => authors
             .iter()
             .flatten()
-            .filter(|author| cfg.schema.patterns.model_author.is_match(author))
+            .filter(|author| cfg.schema.is_llm_author(author))
             .cloned()
             .collect(),
         _ => Vec::new(),

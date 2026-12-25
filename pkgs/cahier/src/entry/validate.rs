@@ -300,7 +300,7 @@ pub(super) fn read_fields(
     }
     let authors = expect_list(fm, "authors", &mut out);
     for author in authors.iter().flatten() {
-        if author.contains('/') && !schema.patterns.model_author.is_match(author) {
+        if author.contains('/') && !schema.is_llm_author(author) {
             out.push(format!(
                 "llm author must look like vendor/model-id: {author}"
             ));
