@@ -19,9 +19,8 @@ pub const CONFIG: &str = ".gitleaks.toml";
 const FOUND: i32 = 9;
 
 // a merge is shown as what it changes on its first parent and a binary file as text, and the text is what git stores,
-// free of the colors, signatures and filters the user may have configured
-const LOG_OPTS: &str =
-    "--diff-merges=first-parent --text --no-color --no-show-signature --no-textconv --no-renames";
+// free of the colors, signatures, filters and formats the user may have configured
+const LOG_OPTS: &str = "--diff-merges=first-parent --text --no-color --no-show-signature --no-textconv --no-renames --default-prefix --pretty=medium";
 
 /// The fields of a finding that hold no part of the secret
 #[derive(Deserialize)]
@@ -34,14 +33,14 @@ struct Finding {
     commit: String,
 }
 
-/// Stops when the commits of `from..to` hold a secret, or when the scan did not finish
+/// Stops when the commits of `range` hold a secret, or when the scan did not finish
 ///
 /// The rules are the [`CONFIG`] in `rules`. Nothing else that gitleaks prints is passed on. It runs under the limit of
 /// `git`.
-pub fn scan(git: &Git, rules: &Path, from: &str, to: &str) -> anyhow::Result<()> {
+pub fn scan(git: &Git, rules: &Path, range: &str) -> anyhow::Result<()> {
     let block = |detail, paths| Err(Stop::blocked(BlockReason::Secrets, detail, paths));
     let exit = FOUND.to_string();
-    let log_opts = format!("--log-opts={LOG_OPTS} {from}..{to}");
+    let log_opts = format!("--log-opts={LOG_OPTS} {range}");
     // gitleaks allows what a .gitleaksignore in its source or its working directory lists, and nobody commits that
     // file, so it reads the git directory, which has none
     let dir = std::path::absolute(git.common_dir()?)?;
@@ -106,8 +105,8 @@ pub fn scan(git: &Git, rules: &Path, from: &str, to: &str) -> anyhow::Result<()>
         })
         .collect();
     let paths: BTreeSet<String> = findings.into_iter().map(|f| f.file).collect();
-    let range = format!("{from}..{to}");
-    let commits = git.ok(&["rev-list", "--count", &range])?;
+    let commits = git.ok(&["rev-list", "--count", range])?;
+    let from = range.split("..").next().unwrap_or_default();
     let detail = format!(
         "The commits to push hold secrets: {}. Leave this to the owner unless all unpushed commits, {} in all, are your own. If they are, run git reset --soft {from}, remove the secret and commit all of it again. A false finding can be allowed in {CONFIG}",
         found.join(", "),

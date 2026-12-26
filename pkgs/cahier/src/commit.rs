@@ -21,7 +21,7 @@ use crate::exit::{Exit, Usage};
 use crate::fmt::format_markdown;
 use crate::git::{BATCH_LIMIT, Git, Run, failure, line, records, rev};
 use crate::head::{
-    Changes, Guard, Moved, Scratch, Staged, at_top, branch, change, entries, hold, staged,
+    Changes, Guard, Moved, Scratch, Staged, at_top, branch, change, entries, hold, nested, staged,
     unfinished,
 };
 use crate::history::{person, scope_errors};
@@ -350,12 +350,8 @@ impl Plan<'_> {
                 Err(err) if missing(&err) => false,
                 Err(err) => return Err(err).with_context(|| format!("Cannot stat {path}")),
             };
-            let below = |path: &str, dir: &str| {
-                path.strip_prefix(dir)
-                    .is_some_and(|rest| rest.starts_with('/'))
-            };
             let mut known = tracked.iter().chain(&out.staged).map(|entry| &entry.path);
-            if let Some(other) = known.find(|other| below(other, &path) || below(&path, other)) {
+            if let Some(other) = known.find(|other| nested(other, &path)) {
                 return Err(Usage(format!(
                     "{path} cannot be a file while HEAD or the index has {other}. Name files and no directory, and commit a removed file before one in its place"
                 ))
@@ -627,7 +623,8 @@ impl Plan<'_> {
         }
         // git merge writes the index before it records that a merge is under way, and other sessions stage files
         let same = |path: &String| entries(&now, path) == entries(&candidate.staged, path);
-        if !candidate.files.iter().all(same) {
+        let free = |path: &String| !now.iter().any(|entry| nested(&entry.path, path));
+        if !candidate.files.iter().all(|path| same(path) && free(path)) {
             return Ok(Published::Moved);
         }
         let subject = self.message.text.lines().next().unwrap_or_default();

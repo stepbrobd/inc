@@ -26,11 +26,7 @@ impl Sync<'_> {
         status: &mut Status,
         progress: &mut Progress,
     ) -> anyhow::Result<Step> {
-        // first, since the errors of the check quote the entries
-        let rules = self.rules(ours)?;
-        secrets::scan(self.git, &rules, theirs, ours)?;
-        let cfg = &Config::load(&rules)?;
-        self.check_commits(theirs, ours, cfg)?;
+        let cfg = &self.vet(&format!("{theirs}..{ours}"), ours)?;
         let tree = rev(self.git, &format!("{ours}^{{tree}}"))?;
         // the commit may have been checked under an edit of the configuration that is gone by now
         if tree.is_none() || tree != self.opts.checked || cfg.text != self.cfg.text {
@@ -50,6 +46,17 @@ impl Sync<'_> {
             applied: progress.applied,
             old_tip: progress.old_tip.take(),
         }))
+    }
+
+    // stops when a commit of `range`, which ends at `tip`, holds a secret or has an error, else returns the
+    // configuration of `tip`
+    pub(super) fn vet(&self, range: &str, tip: &str) -> anyhow::Result<Config> {
+        let rules = self.rules(tip)?;
+        // first, since the errors of the check quote the entries
+        secrets::scan(self.git, &rules, range)?;
+        let cfg = Config::load(&rules)?;
+        self.check_commits(range, &cfg)?;
+        Ok(cfg)
     }
 
     // a directory with the scan rules and the configuration of `ours`, which no edit reaches, once the worktree has both
@@ -117,11 +124,10 @@ impl Sync<'_> {
         Ok((pushed, refused.is_some()))
     }
 
-    // stops when a commit of `theirs..ours` has an error, since what is pushed is not rewritten
-    fn check_commits(&self, theirs: &str, ours: &str, cfg: &Config) -> anyhow::Result<()> {
+    // stops when a commit of `range` has an error, since what is pushed is not rewritten
+    fn check_commits(&self, range: &str, cfg: &Config) -> anyhow::Result<()> {
         // a scope can name too much once the remote has a part of the change, which no session can repair on top
-        let range = format!("{theirs}..{ours}");
-        let commits = check_range(self.git, &range, Depth::Commit, cfg)?;
+        let commits = check_range(self.git, range, Depth::Commit, cfg)?;
         let errors: Vec<String> = commits
             .iter()
             .filter_map(|commit| {
@@ -137,6 +143,7 @@ impl Sync<'_> {
         let Some(first) = errors.first() else {
             return Ok(());
         };
+        let theirs = range.split("..").next().unwrap_or_default();
         let detail = format!(
             "{} of the commits to push cannot go out as they are, the first is {first}. {} log lists every problem. The repair rewrites local commits, so leave it to the owner unless all unpushed commits, {} in all, are your own. If they are, run git reset --soft {theirs} and commit again only the files those commits changed",
             errors.len(),

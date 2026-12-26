@@ -294,15 +294,29 @@ impl Sync<'_> {
         }
     }
 
-    // pushes the tip the remote has to the mirrors, without the lock, since one may be slow
+    // pushes the tip the remote has to the mirrors, once what each lacks passes, since plain git may have put it on the
+    // remote. it pushes without the lock, since one may be slow
     fn mirrors(&self) -> anyhow::Result<BTreeMap<String, Stamp>> {
         let mut stamps = BTreeMap::new();
         let Some(tip) = Status::load(self.git)?.joined_origin else {
             return Ok(stamps);
         };
         let names = self.git.ok(&["remote"])?;
-        for name in names.lines().filter(|name| *name != self.cfg.sync.remote) {
-            stamps.insert(name.to_owned(), stamp(&self.send(name, &tip, None)?.0));
+        let names = names.lines().filter(|name| *name != self.cfg.sync.remote);
+        let Some(vetting) = lock(self.git, self.opts.lock_wait)? else {
+            eprintln!("The mirrors are left out, another sync is running");
+            return Ok(stamps);
+        };
+        let vetted: Vec<_> = names
+            .map(|name| (name, self.vet_mirror(name, &tip)))
+            .collect();
+        drop(vetting);
+        for (name, vetted) in vetted {
+            let pushed = match vetted {
+                Ok(()) => self.send(name, &tip, None)?.0,
+                refused => refused,
+            };
+            stamps.insert(name.to_owned(), stamp(&pushed));
         }
         // the mirrors have what they got, and the next run finds out again
         let Some(_lock) = lock(self.git, self.opts.lock_wait)? else {
@@ -313,6 +327,28 @@ impl Sync<'_> {
         status.mirrors = stamps.clone();
         status.save(self.git)?;
         Ok(stamps)
+    }
+
+    // checks what the mirror `name` lacks of `tip`, by what the last push or fetch left there
+    fn vet_mirror(&self, name: &str, tip: &str) -> anyhow::Result<()> {
+        let range = match rev(
+            self.git,
+            &format!("refs/remotes/{name}/{}", self.cfg.sync.branch),
+        )? {
+            Some(has) if has == tip => return Ok(()),
+            Some(has) => format!("{has}..{tip}"),
+            None => tip.to_owned(),
+        };
+        let Err(err) = self.vet(&range, tip) else {
+            return Ok(());
+        };
+        // without the advice after it, which is for commits that no remote has
+        let why = format!("{err:#}");
+        let why = why.split(". ").next().unwrap_or_default();
+        bail!(
+            "{why}. {} has them already, leave this to the owner",
+            self.cfg.sync.remote
+        )
     }
 
     fn steps(&self, status: &mut Status) -> anyhow::Result<Outcome> {

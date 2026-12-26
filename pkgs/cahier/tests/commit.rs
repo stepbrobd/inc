@@ -760,3 +760,16 @@ fn a_detached_head_is_refused() {
         "HEAD is detached. If you did not detach it",
     );
 }
+
+#[test]
+fn a_file_staged_below_a_named_one_meanwhile_stays() {
+    let repo = wiki();
+    let before = head(&repo);
+    repo.write("note", "mine\n");
+    let theirs = "b=$(echo theirs | git hash-object -w --stdin)\ngit update-index --add --cacheinfo 100644,$b,note/part";
+    before_signing(&repo, &once(theirs));
+    let out = repo.cahier(&args("treewide: add a note", &["note"]));
+    expect(&out, 1, "HEAD or the index has note/part");
+    assert_eq!(repo.git(&["ls-files", "note"]), "note/part\n");
+    assert_eq!(head(&repo), before);
+}

@@ -71,6 +71,15 @@ pub fn entries<'a>(index: &'a [Staged], path: &str) -> Vec<&'a Staged> {
     index.iter().filter(|entry| entry.path == path).collect()
 }
 
+/// Whether one of two paths is below the other, so that no tree has a file at both
+pub fn nested(a: &str, b: &str) -> bool {
+    let below = |path: &str, dir: &str| {
+        path.strip_prefix(dir)
+            .is_some_and(|rest| rest.starts_with('/'))
+    };
+    below(a, b) || below(b, a)
+}
+
 /// Applies `changes` to the index `git` uses
 pub fn change(git: &Git, changes: &Changes) -> anyhow::Result<()> {
     let line = |(path, entry): (&String, &Option<(String, String)>)| match entry {

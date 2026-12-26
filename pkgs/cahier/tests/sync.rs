@@ -1458,3 +1458,48 @@ fn rules_edited_only_during_a_commit_do_not_count() {
     expect(&out, 0, "Push blocked");
     assert_eq!(tip(&remote, &b), before_push);
 }
+
+// origin may hold a commit of plain git that nobody checked, and a mirror is another forge
+#[test]
+fn a_mirror_gets_nothing_unchecked() {
+    let (remote, a, b) = setup();
+    let good = mirror(&remote, &b, "good");
+    synced(&b);
+    b.cahier(&["sync", "--mirror"]);
+    let before = tip_at(&b, &good);
+    publish(&a, NEW, &format!("The value is {SECRET} here."));
+    let out = text(&b.cahier(&["sync", "--mirror"]));
+    assert!(out.contains("Push to good failed"), "{out}");
+    assert!(
+        out.contains("test-secret") && !out.contains(SECRET),
+        "{out}"
+    );
+    assert_eq!(tip_at(&b, &good), before);
+}
+
+#[test]
+fn an_undo_keeps_what_was_saved_meanwhile() {
+    let (_remote, a, b) = setup();
+    b.write(".git/info/exclude", "global/*\n");
+    a.git(&["rm", "-q", Y]);
+    publish(&a, X, "Changed.");
+    b.script(
+        "hooks/reference-transaction",
+        &format!("[ \"$1\" = prepared ] && grep -q refs/heads/ || exit 0\necho mine > {Y}\nexit 1"),
+    );
+    let out = b.cahier(&["sync"]);
+    expect(&out, 1, Y);
+    assert_eq!(b.read(Y), "mine\n");
+}
+
+// both change how gitleaks reads the log of git
+#[test]
+fn display_settings_do_not_reach_the_scan() {
+    let (_remote, _a, b) = setup();
+    b.git(&["config", "diff.noprefix", "true"]);
+    b.git(&["config", "format.pretty", "oneline"]);
+    let sha = put(&b, NEW, &format!("The value is {SECRET} here."));
+    let report = blocked(&b, None, "secrets");
+    assert_eq!(report["paths"], Value::from(vec![NEW]));
+    assert!(detail(&report).contains(&sha[..8]), "{report}");
+}

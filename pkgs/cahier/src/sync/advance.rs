@@ -3,12 +3,12 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use anyhow::{Context, bail};
+use anyhow::{Context, bail, ensure};
 
 use super::state::BlockReason;
 use super::{Stop, Sync, off_branch, short};
 use crate::git::{Git, Run, failure, records, rev};
-use crate::head::{Guard, Moved, branch, landed, staged, unfinished};
+use crate::head::{Guard, Moved, branch, landed, nested, staged, unfinished};
 
 /// Limit of the calls that write the worktree, since one that is killed leaves part of the files written
 const WORKTREE_LIMIT: Duration = Duration::from_secs(120);
@@ -57,6 +57,14 @@ impl Sync<'_> {
         // exact, since every path that changes held what `old` has
         let undo = |index: &Git| {
             let index = index.clone().limit(WORKTREE_LIMIT);
+            let paths = in_the_way(&index, new, old)?;
+            ensure!(
+                paths.is_empty(),
+                "{} changed since, and the worktree stays at {}, compare it with {}",
+                paths.join(", "),
+                short(new),
+                short(old)
+            );
             index
                 .ok(&["read-tree", "-m", "-u", new, old])
                 .context("The worktree stays at the new commit")?;
@@ -99,16 +107,11 @@ fn in_the_way(index: &Git, old: &str, new: &str) -> anyhow::Result<Vec<String>> 
     let changes = list(&[&["diff-tree", "-r"], &names[..], &[old, new]].concat())?;
     let edited = list(&[&["diff-index"], &names[..], &[old]].concat())?;
     let untracked = list(&["ls-files", "-z", "--others"])?;
-    // a file in place of a directory, or the other way around
-    let below = |path: &str, dir: &str| {
-        path.strip_prefix(dir)
-            .is_some_and(|rest| rest.starts_with('/'))
-    };
     let blocks = |path: &str| {
         let path = path.trim_end_matches('/');
         changes
             .iter()
-            .any(|change| change == path || below(change, path) || below(path, change))
+            .any(|change| change == path || nested(change, path))
     };
     let work = edited.union(&untracked);
     Ok(work.filter(|path| blocks(path)).cloned().collect())
