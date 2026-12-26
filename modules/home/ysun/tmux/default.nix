@@ -37,6 +37,7 @@
       set -g status-keys emacs
       set -g focus-events on
       set -g allow-passthrough on
+      set -s set-clipboard on
       set -ga update-environment TERM
       set -ga update-environment TERM_PROGRAM
       setw -g aggressive-resize on
