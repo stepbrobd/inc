@@ -8,7 +8,7 @@
 
 buildGoLatestModule (finalAttrs: {
   pname = "trex";
-  version = "2026.1225.1";
+  version = "2026.1226.0";
 
   __structuredAttrs = true;
   __darwinAllowLocalNetworking = true;
@@ -17,10 +17,10 @@ buildGoLatestModule (finalAttrs: {
     owner = "stepbrobd";
     repo = "trex";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-f6/S1cVkeaxfKmw/KZv3yYW5VysHYdi+P16M+/yN58w=";
+    hash = "sha256-gkOzp5GmUxYmQKZxHNwaBSCWcu39lS6zqjKIr96wV1A=";
   };
 
-  vendorHash = "sha256-VoeDggMqMv+y7RqpM8uVFTOAhOCX6jwk3PUug41beuI=";
+  vendorHash = "sha256-v2vDt1RLfRhSmTEbUAR6jNIOaFKMIe5sD7CVsxfyp5M=";
 
   subPackages = [ "cmd/trex" ];
 
