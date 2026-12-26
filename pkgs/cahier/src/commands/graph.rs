@@ -14,7 +14,6 @@ use super::list::{Row, has_dir, past_the_end, print_page};
 use super::read::entry_path;
 use crate::cli::{GraphArgs, PageArgs, cahier, quote};
 use crate::config::Config;
-use crate::entry::HIDDEN;
 use crate::exit::Exit;
 use crate::graph::{Graph, Step, walk};
 use crate::snapshot::Snapshot;
@@ -62,6 +61,14 @@ impl<'a> Part<'a> {
             nodes,
             edges,
         }
+    }
+
+    // the entry at `start` and those that `steps` lead to
+    fn around(graph: &'a Graph, start: usize, steps: impl Iterator<Item = &'a Step>) -> Part<'a> {
+        let mut near = vec![false; graph.entries.len()];
+        near[start] = true;
+        steps.for_each(|step| near[step.entry] = true);
+        Part::of(graph, |i| near[i], |_, _| true)
     }
 
     fn nodes(&self) -> impl Iterator<Item = Node<'a>> {
@@ -121,12 +128,7 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &GraphArgs) -> anyhow::R
         command.push_str(&format!(" {} --depth {}", quote(path), args.depth));
         to = walk(&graph.to, start, args.depth.into());
         from = walk(&graph.from, start, args.depth.into());
-        let mut near = vec![false; graph.entries.len()];
-        near[start] = true;
-        to.iter()
-            .chain(&from)
-            .for_each(|step| near[step.entry] = true);
-        Part::of(&graph, |i| near[i], |_, _| true)
+        Part::around(&graph, start, to.iter().chain(&from))
     } else {
         if let Some(name) = project {
             command.push_str(&format!(" -p {}", quote(name)));
@@ -172,7 +174,13 @@ fn header(graph: &Graph, at: usize) -> String {
 // a line for each of `steps`, those one link away first and stale ones last among their like
 fn rows(graph: &Graph, arrow: &str, steps: &[Step]) -> Vec<String> {
     let mut steps = steps.to_vec();
-    steps.sort_by_key(|step| (step.depth, hidden(graph, step.entry), step.entry));
+    steps.sort_by_key(|step| {
+        (
+            step.depth,
+            graph.entries[step.entry].hidden().is_some(),
+            step.entry,
+        )
+    });
     let row = |step: &Step| {
         let row = Row::of(&graph.entries[step.entry]).text();
         match step.depth {
@@ -184,11 +192,6 @@ fn rows(graph: &Graph, arrow: &str, steps: &[Step]) -> Vec<String> {
         }
     };
     steps.iter().map(row).collect()
-}
-
-fn hidden(graph: &Graph, i: usize) -> bool {
-    let status = graph.entries[i].status.as_deref();
-    status.is_some_and(|status| HIDDEN.contains(&status))
 }
 
 // the most linked entries, the links between projects and the entries without a link to them, a few rows of each
@@ -218,7 +221,7 @@ fn summary(part: &Part, inside: impl Fn(usize) -> bool, page: &PageArgs, command
         .map(|((from, to), links)| format!("{links:5}  {from} -> {to}"));
 
     let alone = own()
-        .filter(|&i| count(i) == 0 && !hidden(graph, i))
+        .filter(|&i| count(i) == 0 && graph.entries[i].hidden().is_none())
         .map(|i| Row::of(&graph.entries[i]).text());
 
     let parts: [(&str, Vec<String>); 3] = [

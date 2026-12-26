@@ -5,6 +5,7 @@ use std::io::{self, ErrorKind, Write};
 use anyhow::Context;
 use serde::Serialize;
 
+pub mod browse;
 pub mod check;
 pub mod commit;
 pub mod completions;

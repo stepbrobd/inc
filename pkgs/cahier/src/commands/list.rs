@@ -9,7 +9,7 @@ use super::{emit, emit_json};
 use crate::cli::{ListArgs, PageArgs, cahier, quote};
 use crate::config::Config;
 use crate::entry::frontmatter::{self, Value};
-use crate::entry::{self, Entry, HIDDEN, valid_date};
+use crate::entry::{self, Entry, valid_date};
 use crate::exit::Exit;
 use crate::search::schema::NO_STATUS;
 use crate::snapshot::Snapshot;
@@ -34,7 +34,7 @@ impl Filter<'_> {
             && self.kind.is_none_or(|kind| entry.kind == kind)
             && self.tags.iter().all(|tag| entry.tags.contains(tag))
             && match self.status {
-                None => !status.is_some_and(|status| HIDDEN.contains(&status)),
+                None => entry.hidden().is_none(),
                 Some("any") => true,
                 Some(NO_STATUS) => status.is_none(),
                 Some(wanted) => status == Some(wanted),

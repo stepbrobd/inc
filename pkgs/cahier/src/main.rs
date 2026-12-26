@@ -31,6 +31,7 @@ fn main() -> ExitCode {
         Command::List(args) => commands::list::run(&root, &config, cli.json, args),
         Command::Tags(args) => commands::tags::run(&root, &config, cli.json, args),
         Command::Read(args) => commands::read::run(&root, &config, cli.json, args),
+        Command::Browse => commands::browse::run(&root, &config, cli.json),
         Command::Graph(args) => commands::graph::run(&root, &config, cli.json, args),
         Command::Sync(args) => commands::sync::run(&root, &config, cli.json, args),
         Command::Status => commands::status::run(&root, &config, cli.json),

@@ -41,7 +41,12 @@ impl SearchIndex {
     /// for more than 10 seconds, the result is the last commit with a warning.
     pub fn open(root: &Path, cfg: &Config) -> anyhow::Result<Opened> {
         let (root, dir) = cache_dir(root)?;
-        cache::open(&dir, &root, cfg, WAIT)
+        SearchIndex::open_in(&dir, &root, cfg)
+    }
+
+    /// [`SearchIndex::open`] with the index in `dir` and a canonical `root`
+    pub(crate) fn open_in(dir: &Path, root: &Path, cfg: &Config) -> anyhow::Result<Opened> {
+        cache::open(dir, root, cfg, WAIT)
     }
 }
 

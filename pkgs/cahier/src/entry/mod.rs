@@ -37,6 +37,14 @@ pub struct Entry {
     pub status: Option<String>,
 }
 
+impl Entry {
+    /// The status when it is one of [`HIDDEN`]
+    pub(crate) fn hidden(&self) -> Option<&str> {
+        let status = self.status.as_deref();
+        status.filter(|status| HIDDEN.contains(status))
+    }
+}
+
 /// The result of [`check`]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Checked {

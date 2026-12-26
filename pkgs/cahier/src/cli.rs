@@ -70,7 +70,9 @@ pub enum Command {
     List(ListArgs),
     /// List tags with entry counts
     Tags(TagsArgs),
-    /// Show the links between entries
+    /// Search, read and walk along links, for a person at a terminal
+    Browse,
+    /// Print the links between entries
     Graph(GraphArgs),
     /// Fetch, replay and push the branch
     Sync(SyncArgs),
