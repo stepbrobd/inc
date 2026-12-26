@@ -2,7 +2,9 @@
 
 mod app;
 mod draw;
+mod marks;
 mod page;
+mod wiki;
 
 use std::env;
 use std::ffi::OsString;
@@ -24,10 +26,10 @@ use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{EnterAlternateScreen, enable_raw_mode};
 
 use super::spawn;
-use crate::cli::cahier;
 use crate::config::Config;
-use crate::exit::Exit;
+use crate::exit::{Exit, Usage};
 use crate::search::cache_dir;
+use crate::shell::command;
 use app::{Act, App};
 
 /// Shows the entries in the terminal until the user quits, and writes nothing to the wiki
@@ -36,11 +38,9 @@ use app::{Act, App};
 /// or with `--json`, it is a usage error.
 pub fn run(root: &Path, cfg: &Config, json: bool) -> anyhow::Result<Exit> {
     if json || !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        eprintln!(
-            "browse needs a terminal, {} find prints search results",
-            cahier()
-        );
-        return Ok(Exit::Usage);
+        let find = command(&["find"]);
+        let msg = format!("browse needs a terminal, {find} prints search results");
+        return Err(Usage(msg).into());
     }
     restore_on_sigterm()?;
     let result = browse(root, cfg);

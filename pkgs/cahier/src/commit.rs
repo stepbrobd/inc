@@ -4,31 +4,33 @@
 //! touches the work of other sessions.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::env;
 use std::fs;
-use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{self, Path};
 
 use anyhow::{Context, ensure};
 use serde::Serialize;
 
 use crate::atomic;
-use crate::cli::{cahier, quote};
+use crate::cli::CommitArgs;
 use crate::config::{Commits, Config};
 use crate::entry::{self, trim};
-use crate::exit::Exit;
+use crate::exit::{Exit, Usage};
 use crate::fmt::format_markdown;
 use crate::git::{BATCH_LIMIT, Git, Run, failure, line, records, rev};
 use crate::head::{
-    Changes, Guard, Moved, Scratch, Staged, branch, change, entries, hold, staged, unfinished,
+    Changes, Guard, Moved, Scratch, Staged, at_top, branch, change, entries, hold, staged,
+    unfinished,
 };
 use crate::history::{person, scope_errors};
 use crate::lock::RepoLock;
 use crate::message::{harness_name, lint_message, model_id};
 use crate::problem::Level;
 use crate::prose;
-use crate::snapshot::{INDEX, Snapshot, Target, below, missing, wanted};
+use crate::shell::{command, quote};
+use crate::snapshot::{INDEX, Snapshot, missing, resolve_to_write, wanted};
 use crate::sync::auto::Push;
 
 /// Builds after the first, each on what moved, before giving up
@@ -38,25 +40,6 @@ const REBUILDS: usize = 3;
 const FILE: &str = "100644";
 const EXECUTABLE: &str = "100755";
 const SYMLINK: &str = "120000";
-const GITLINK: &str = "160000";
-
-/// What to commit and how
-#[derive(Debug, Clone, Default)]
-pub struct CommitOptions {
-    /// The subject, without a trailer
-    pub message: String,
-    /// The harness as the caller names it, where an empty name counts as none
-    pub harness: Option<String>,
-    /// The model as the caller names it, where an empty name counts as none
-    pub model: Option<String>,
-    /// Commits without a trailer, whatever `harness` and `model` hold, since both may come from the environment
-    pub manual: bool,
-    /// Stops before the commit
-    pub dry_run: bool,
-    pub strict: bool,
-    /// Files and directories, absolute or relative to the working directory
-    pub paths: Vec<String>,
-}
 
 /// What [`run`] did or found
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -84,11 +67,11 @@ pub struct CommitResult {
 
 /// Commits the named paths on top of HEAD as one checked and signed commit
 ///
-/// A directory stands for the files below it that differ from HEAD, ignored ones left out. Named entries are
-/// formatted, the resulting tree is checked whole, and so are the message, the scopes against the changed paths, the
-/// trailer and the identity. The entries' `authors` and `updated` fields and the prose of added lines give warnings,
-/// which `strict` turns into errors. One warning stays a warning then: an entry the formatter refuses is committed as
-/// written, and its author cannot always change that.
+/// Each path names one file, a removed or an ignored one as well. Named entries are formatted, the resulting tree is
+/// checked whole, and so are the message, the scopes against the changed paths, the trailer and the identity. The
+/// entries' `authors` and `updated` fields and the prose of added lines give warnings, which `strict` turns into errors.
+/// One warning stays a warning then: an entry the formatter refuses is committed as written, and its author cannot
+/// always change that.
 ///
 /// The candidate is built and signed without a lock and published under a [`Guard`], when HEAD and the index entries of
 /// the committed paths are still what it was built on. Otherwise it is built again from the files as they are then,
@@ -101,13 +84,17 @@ pub fn run(
     git: &Git,
     root: &Path,
     cfg: &Config,
-    opts: &CommitOptions,
+    opts: &CommitArgs,
 ) -> anyhow::Result<(CommitResult, Exit)> {
     let mut result = CommitResult {
         dry_run: opts.dry_run,
         ..CommitResult::default()
     };
-    let exit = commit(git, root, cfg, opts, &mut result)?;
+    let exit = commit(git, root, cfg, opts, &mut result).or_else(|err| {
+        let Usage(usage) = err.downcast()?;
+        result.errors.push(usage);
+        anyhow::Ok(Exit::Usage)
+    })?;
     result.ok = exit == Exit::Ok;
     Ok((result, exit))
 }
@@ -116,16 +103,10 @@ fn commit(
     git: &Git,
     root: &Path,
     cfg: &Config,
-    opts: &CommitOptions,
+    opts: &CommitArgs,
     result: &mut CommitResult,
 ) -> anyhow::Result<Exit> {
-    let message = match message(cfg, opts, result) {
-        Ok(message) => message,
-        Err(usage) => {
-            result.errors.push(usage);
-            return Ok(Exit::Usage);
-        }
-    };
+    let message = message(cfg, opts, result)?;
     let git = &git.clone().limit(BATCH_LIMIT);
     let branch = preflight(git, root, cfg, &mut result.errors)?;
     let Some(branch) = branch.filter(|_| result.errors.is_empty()) else {
@@ -139,7 +120,7 @@ fn commit(
         branch,
         message,
     };
-    let before = std::mem::take(&mut result.warnings);
+    let before = result.warnings.clone();
     for build in 0..=REBUILDS {
         let held = if build == REBUILDS {
             match hold(git)? {
@@ -159,18 +140,13 @@ fn commit(
             );
             return Ok(Exit::Failed);
         };
-        let mut candidate = match plan.build(head)? {
-            Ok(candidate) => candidate,
-            Err(usage) => {
-                result.warnings = before;
-                result.errors.push(usage);
-                // the arguments were right before another session changed the files
-                return Ok(if build == 0 {
-                    Exit::Usage
-                } else {
-                    Exit::Failed
-                });
+        let mut candidate = match plan.build(head) {
+            // the arguments were right before another session changed the files
+            Err(err) if build > 0 && err.is::<Usage>() => {
+                result.errors.push(err.to_string());
+                return Ok(Exit::Failed);
             }
+            built => built?,
         };
         plan.review(&mut candidate)?;
         result.files = candidate.files.clone();
@@ -209,14 +185,11 @@ struct Message {
     model: Option<String>,
 }
 
-// the message that `opts` make, with its problems in `result`, or a usage error
-fn message(
-    cfg: &Config,
-    opts: &CommitOptions,
-    result: &mut CommitResult,
-) -> Result<Message, String> {
+// the message that `opts` make, with its problems in `result`
+fn message(cfg: &Config, opts: &CommitArgs, result: &mut CommitResult) -> Result<Message, Usage> {
     if opts.message.contains(['\r', '\n']) {
-        return Err("the message is the subject alone, a commit has no body".to_owned());
+        let what = "the message has to be one line, without a body";
+        return Err(Usage(what.to_owned()));
     }
     let lint = lint_message(trim(&opts.message), cfg);
     let mut text = format!("{}\n", lint.subject);
@@ -224,17 +197,20 @@ fn message(
     if !opts.manual {
         let given = |value: &Option<String>| value.clone().filter(|value| !value.is_empty());
         let (Some(harness), Some(named)) = (given(&opts.harness), given(&opts.model)) else {
-            return Err(
+            return Err(Usage(
                 "pass --harness and --model for an agent's commit, or --manual for a person's own"
                     .to_owned(),
-            );
+            ));
         };
         let name = harness_name(&harness, &cfg.commits).ok_or_else(|| {
             let known = cfg.commits.harnesses.join(", ");
-            format!("unknown harness {harness}, use one of {known}")
+            Usage(format!("unknown harness {harness}, use one of {known}"))
         })?;
-        let id = model_id(&named, cfg)
-            .ok_or_else(|| format!("model must be a bare lowercase identifier: {named}"))?;
+        let id = model_id(&named, cfg).ok_or_else(|| {
+            Usage(format!(
+                "model must be a bare lowercase identifier: {named}"
+            ))
+        })?;
         if name != harness {
             result.fixed.push(format!("harness {harness} reads {name}"));
         }
@@ -268,12 +244,7 @@ fn preflight(
     cfg: &Config,
     errors: &mut Vec<String>,
 ) -> anyhow::Result<Option<String>> {
-    let prefix = git.ok(&["rev-parse", "--show-prefix"])?;
-    ensure!(
-        prefix.trim_end().is_empty(),
-        "{} is not the top of its git worktree",
-        root.display()
-    );
+    at_top(git, root)?;
     check_identity(git, &cfg.commits, errors)?;
     let branch = branch(git)?;
     if branch.is_none() {
@@ -288,7 +259,7 @@ struct Plan<'a> {
     git: &'a Git,
     root: &'a Path,
     cfg: &'a Config,
-    opts: &'a CommitOptions,
+    opts: &'a CommitArgs,
     /// Full name of the checked out branch
     branch: String,
     message: Message,
@@ -319,8 +290,8 @@ enum Published {
 
 impl Plan<'_> {
     // builds the candidate on `head`, which is read before any file, so that a commit made in between fails the
-    // compare-and-swap instead of being undone, or returns the message of a usage error
-    fn build(&self, head: String) -> anyhow::Result<Result<Candidate, String>> {
+    // compare-and-swap instead of being undone
+    fn build(&self, head: String) -> anyhow::Result<Candidate> {
         let mut out = Candidate {
             head,
             staged: staged(self.git)?,
@@ -333,23 +304,13 @@ impl Plan<'_> {
             errors: Vec::new(),
         };
         // signals wait while a scratch index exists, so there is none while files are read
-        let (tracked, named) = {
+        let named = {
             let scratch = Scratch::new(self.git)?;
             scratch.git.ok(&["read-tree", &out.head])?;
-            let tracked: BTreeMap<String, String> = staged(&scratch.git)?
-                .into_iter()
-                .map(|entry| (entry.path.clone(), entry.mode().to_owned()))
-                .collect();
-            let named = self.named(&scratch.git, &tracked, &mut out)?;
-            (tracked, named)
-        };
-        let named = match named {
-            Ok(named) => named,
-            Err(usage) => return Ok(Err(usage)),
+            self.named(&scratch.git, &mut out)?
         };
         for path in named {
-            let old = tracked.get(&path).map(String::as_str);
-            let entry = self.read(&path, old, &mut out)?;
+            let entry = self.read(&path, &mut out)?;
             out.changes.insert(path, entry);
         }
         out.tree = {
@@ -359,88 +320,70 @@ impl Plan<'_> {
             line(scratch.git.ok(&["write-tree"])?)
         };
         out.files = changed(self.git, &out.head, &out.tree)?;
-        Ok(Ok(out))
+        Ok(out)
     }
 
     // the paths that `paths` name and that differ from HEAD, compared through `index`, which holds HEAD
-    fn named(
-        &self,
-        index: &Git,
-        tracked: &BTreeMap<String, String>,
-        out: &mut Candidate,
-    ) -> anyhow::Result<Result<BTreeSet<String>, String>> {
-        let root = fs::canonicalize(self.root)
-            .with_context(|| format!("Cannot resolve the root {}", self.root.display()))?;
-        let has_index = match fs::symlink_metadata(root.join(INDEX)) {
-            Ok(_) => true,
-            Err(err) if err.kind() == ErrorKind::NotFound => false,
-            Err(err) => return Err(err).with_context(|| format!("Cannot stat {INDEX}")),
-        };
-        let removed = !has_index && tracked.contains_key(INDEX);
-        let generated = format!("{INDEX} is generated and not tracked, leave it out");
+    fn named(&self, index: &Git, out: &mut Candidate) -> anyhow::Result<BTreeSet<String>> {
+        let tracked = staged(index)?;
         let mut named = BTreeSet::new();
         for arg in &self.opts.paths {
-            let (path, dir, there) = match below(&root, Path::new(arg)) {
-                Ok(Some(Target::Dir(path))) => (path, true, true),
-                Ok(Some(Target::File(path))) => (path, false, true),
-                Ok(Some(Target::Missing(path))) => (path, false, false),
-                Ok(None) => return Ok(Err(format!("{arg} is outside the root"))),
-                Err(message) => return Ok(Err(message)),
-            };
+            let path = resolve_to_write(self.root, &env::current_dir()?, arg)?;
             // git lists nothing of a worktree or another repository below the root
-            let own = |dir: &&Path| *dir != Path::new("") && root.join(dir).join(".git").exists();
+            let own =
+                |dir: &&Path| *dir != Path::new("") && self.root.join(dir).join(".git").exists();
             if let Some(top) = Path::new(&path).ancestors().find(own) {
-                return Ok(Err(format!(
+                let top = path::absolute(self.root.join(top))?;
+                return Err(Usage(format!(
                     "{arg} is in another checkout, pass --root {} to commit there",
-                    quote(&root.join(top).to_string_lossy())
-                )));
+                    quote(&top.to_string_lossy())
+                ))
+                .into());
             }
-            if path == INDEX && !dir {
-                if removed {
-                    named.insert(path);
-                } else {
-                    out.errors.push(generated.clone());
+            let there = match fs::symlink_metadata(self.root.join(&path)) {
+                Ok(meta) if meta.is_dir() => {
+                    let what =
+                        format!("{arg} is a directory, name the files in it that you changed");
+                    return Err(Usage(what).into());
                 }
-                continue;
+                Ok(_) => true,
+                Err(err) if missing(&err) => false,
+                Err(err) => return Err(err).with_context(|| format!("Cannot stat {path}")),
+            };
+            let below = |path: &str, dir: &str| {
+                path.strip_prefix(dir)
+                    .is_some_and(|rest| rest.starts_with('/'))
+            };
+            let mut known = tracked.iter().chain(&out.staged).map(|entry| &entry.path);
+            if let Some(other) = known.find(|other| below(other, &path) || below(&path, other)) {
+                return Err(Usage(format!(
+                    "{path} cannot be a file while HEAD or the index has {other}. Name files and no directory, and commit a removed file before one in its place"
+                ))
+                .into());
             }
-            let listed = differing(index, &path, dir)?;
-            if listed.is_empty() {
-                if dir {
-                    out.warnings.push(format!("{arg} has no changed files"));
-                } else if tracked.contains_key(&path) {
-                    out.warnings.push(format!("{path} is unchanged from HEAD"));
-                } else if there {
-                    return Ok(Err(format!(
-                        "git lists no file {path}, check the case of its name"
-                    )));
+            if path == INDEX && there {
+                out.errors.push(format!(
+                    "{INDEX} is generated and not tracked, leave it out"
+                ));
+            } else if differs(index, &path)? {
+                named.insert(path);
+            } else if !entries(&tracked, &path).is_empty() {
+                out.warnings.push(format!("{path} is unchanged from HEAD"));
+            } else {
+                return Err(Usage(if there {
+                    format!("git lists no file {path}, check the case of its name")
                 } else {
-                    return Ok(Err(format!(
-                        "{path} does not exist and HEAD does not have it"
-                    )));
-                }
-            }
-            for file in listed.into_iter().filter(|file| !atomic::temporary(file)) {
-                if file == INDEX && !removed {
-                    out.warnings.push(generated.clone());
-                } else if file.ends_with('/') {
-                    out.warnings
-                        .push(format!("{file} is a repository of its own, left out"));
-                } else {
-                    named.insert(file);
-                }
+                    format!("{path} does not exist and HEAD does not have it")
+                })
+                .into());
             }
         }
-        Ok(Ok(named))
+        Ok(named)
     }
 
     // stores the worktree's version of `path`, formatted when it is an entry, and returns its mode and object, `None`
-    // when it is gone, where HEAD has it with mode `old`
-    fn read(
-        &self,
-        path: &str,
-        old: Option<&str>,
-        out: &mut Candidate,
-    ) -> anyhow::Result<Option<(String, String)>> {
+    // when it is gone
+    fn read(&self, path: &str, out: &mut Candidate) -> anyhow::Result<Option<(String, String)>> {
         let abs = self.root.join(path);
         let cannot = || format!("Cannot read {}", abs.display());
         let meta = match fs::symlink_metadata(&abs) {
@@ -449,11 +392,6 @@ impl Plan<'_> {
             Err(err) if missing(&err) => return Ok(None),
             Err(err) => return Err(err).with_context(cannot),
         };
-        if meta.is_dir() {
-            ensure!(old != Some(GITLINK), "{path} is a submodule");
-            // a directory took the place of the file, and the files in it are named on their own
-            return Ok(None);
-        }
         if meta.is_symlink() {
             let target = fs::read_link(&abs).with_context(cannot)?;
             let oid = self.store(target.as_os_str().as_bytes(), "--no-filters")?;
@@ -508,16 +446,22 @@ impl Plan<'_> {
     // checks the candidate's scopes, its whole tree and the entries it changes
     fn review(&self, out: &mut Candidate) -> anyhow::Result<()> {
         if out.files.is_empty() {
-            let undone: Vec<String> = out.reformatted.keys().map(|path| quote(path)).collect();
-            out.errors.push(if undone.is_empty() {
-                "nothing to commit, the named paths match HEAD".to_owned()
-            } else {
-                format!(
-                    "nothing to commit, the formatter takes the changes back, run {} fmt {}",
-                    cahier(),
-                    undone.join(" ")
-                )
-            });
+            // whole paths, since the command has to work from any directory
+            let mut undone = Vec::new();
+            for path in out.reformatted.keys() {
+                let path = path::absolute(self.root.join(path))?;
+                undone.push(path.to_string_lossy().into_owned());
+            }
+            let mut error = "nothing to commit, the named paths match HEAD".to_owned();
+            if !undone.is_empty() {
+                let mut args = vec!["fmt"];
+                args.extend(undone.iter().map(String::as_str));
+                error = format!(
+                    "nothing to commit, the formatter takes the changes back, run {}",
+                    command(&args)
+                );
+            }
+            out.errors.push(error);
             return Ok(());
         }
         if let Some(scopes) = &self.message.scopes {
@@ -732,23 +676,22 @@ impl Plan<'_> {
     }
 }
 
-// the files at or below `path` that differ from `index`, a repository of its own among them with a `/` at its end
-fn differing(index: &Git, path: &str, dir: bool) -> anyhow::Result<Vec<String>> {
-    let mut args = vec!["ls-files", "-z", "--modified", "--deleted", "--others"];
-    // a file named by itself is committed even when it is ignored
-    if dir {
-        args.push("--exclude-standard");
-    }
-    args.extend(["--", if path.is_empty() { "." } else { path }]);
+// whether the file at `path` differs from `index`, an ignored one too
+fn differs(index: &Git, path: &str) -> anyhow::Result<bool> {
+    let args = [
+        "ls-files",
+        "--modified",
+        "--deleted",
+        "--others",
+        "--",
+        path,
+    ];
     let run = Run {
         // a name may hold the characters of a pattern
         env: vec![("GIT_LITERAL_PATHSPECS".to_owned(), "1".to_owned())],
         ..Run::default()
     };
-    let out = index.ok_bytes(&args, run)?;
-    // a deleted file is listed as modified too
-    let files: BTreeSet<&str> = records(&out)?.into_iter().collect();
-    Ok(files.into_iter().map(str::to_owned).collect())
+    Ok(!index.ok_bytes(&args, run)?.is_empty())
 }
 
 fn changed(git: &Git, from: &str, to: &str) -> anyhow::Result<Vec<String>> {

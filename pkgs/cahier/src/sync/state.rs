@@ -17,7 +17,7 @@ use crate::git::Git;
 pub struct Status {
     pub last_fetch: Option<Stamp>,
     pub last_push: Option<Stamp>,
-    /// The last push to each other remote, or the last time it had nothing to get
+    /// The last push to each other remote
     pub mirrors: BTreeMap<String, Stamp>,
     /// The last tip of the remote that the local branch contained, from which both have to descend
     pub joined_origin: Option<String>,
@@ -102,7 +102,7 @@ pub enum BlockReason {
     BadCommit,
     /// The commits to push hold a secret, or could not be scanned for one
     Secrets,
-    /// Uncommitted work is in the way of the move
+    /// Uncommitted work is in the way of the move, or changes the rules a push has to pass
     Dirty,
     /// The local or the remote branch no longer holds the last tip they shared
     Rewritten,

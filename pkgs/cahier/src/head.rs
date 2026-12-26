@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::Context;
+use anyhow::{Context, ensure};
 
 use crate::git::{Git, Run, answer, contains, failure, records, rev};
 use crate::lock::{Deferred, IndexLock, LockError, RepoLock};
@@ -26,6 +26,17 @@ const UNFINISHED: [(&str, &str); 3] = [
     ("REVERT_HEAD", "revert"),
 ];
 
+/// Fails unless `root`, where `git` runs, is the top of its worktree, since a commit and a sync are of a whole one
+pub fn at_top(git: &Git, root: &Path) -> anyhow::Result<()> {
+    let prefix = git.ok(&["rev-parse", "--show-prefix"])?;
+    ensure!(
+        prefix.trim_end().is_empty(),
+        "{} is not the top of its git worktree",
+        root.display()
+    );
+    Ok(())
+}
+
 /// Mode and object of each path to change in an index, `None` for one to remove
 pub type Changes = BTreeMap<String, Option<(String, String)>>;
 
@@ -35,12 +46,6 @@ pub struct Staged {
     /// Mode, object and stage
     meta: String,
     pub path: String,
-}
-
-impl Staged {
-    pub fn mode(&self) -> &str {
-        self.meta.split(' ').next().unwrap_or_default()
-    }
 }
 
 /// The entries of the index `git` uses
@@ -68,16 +73,11 @@ pub fn entries<'a>(index: &'a [Staged], path: &str) -> Vec<&'a Staged> {
 
 /// Applies `changes` to the index `git` uses
 pub fn change(git: &Git, changes: &Changes) -> anyhow::Result<()> {
-    // removals first, so that a file can take the place of a directory
-    let removed = changes.iter().filter(|(_, entry)| entry.is_none());
-    let mut lines: String = removed
-        .map(|(path, _)| format!("0 {}\t{path}\0", "0".repeat(40)))
-        .collect();
-    for (path, entry) in changes {
-        if let Some((mode, oid)) = entry {
-            lines.push_str(&format!("{mode} {oid}\t{path}\0"));
-        }
-    }
+    let line = |(path, entry): (&String, &Option<(String, String)>)| match entry {
+        Some((mode, oid)) => format!("{mode} {oid}\t{path}\0"),
+        None => format!("0 {}\t{path}\0", "0".repeat(40)),
+    };
+    let lines: String = changes.iter().map(line).collect();
     let run = Run {
         input: Some(lines.into_bytes()),
         ..Run::default()
@@ -216,10 +216,12 @@ impl Guard {
         let (next, kept) = (scratch.dir.join("index"), scratch.dir.join("old"));
         let cannot = || format!("Cannot replace {}", self.index.display());
         copy_with_time(&self.index, &next).with_context(cannot)?;
+        fs::hard_link(&self.index, &kept).with_context(cannot)?;
         edit(&scratch.git)?;
-        fs::hard_link(&self.index, &kept)
-            .and_then(|()| fs::rename(&next, &self.index))
-            .with_context(cannot)?;
+        if let Err(err) = fs::rename(&next, &self.index).with_context(cannot) {
+            undo(&scratch.git).with_context(|| format!("{err:#}"))?;
+            return Err(err);
+        }
         // git locks HEAD together with the branch it names, so this moves the branch checked out at that moment
         let args = ["update-ref", "-m", reflog, "HEAD", new, old];
         let failed = match self.git.out(&args, Run::default()) {
@@ -228,7 +230,7 @@ impl Guard {
             Err(err) => format!("{err:#}"),
         };
         // a call that ran out of time may have moved HEAD all the same, and with no answer the work stays staged
-        if contains(&self.git, "HEAD", new).with_context(|| failed.clone())? {
+        if landed(&self.git, "HEAD", old, new).with_context(|| failed.clone())? {
             return Ok(Moved::Landed);
         }
         fs::hard_link(&self.index, &next)
@@ -241,6 +243,13 @@ impl Guard {
             Moved::Elsewhere
         })
     }
+}
+
+/// Whether `name` went from `old` to `new` or past it
+///
+/// `old` holds `new` already when a move goes back, so a name that still holds `old` did not move then.
+pub fn landed(git: &Git, name: &str, old: &str, new: &str) -> anyhow::Result<bool> {
+    Ok(contains(git, name, new)? && (contains(git, new, old)? || !contains(git, name, old)?))
 }
 
 // git tells the files that changed in the tick the index was written by the time of the index

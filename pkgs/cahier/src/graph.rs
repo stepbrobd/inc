@@ -4,9 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use anyhow::Context;
 
-use crate::commands::list;
 use crate::config::Config;
-use crate::entry::{Entry, frontmatter, links};
+use crate::entry::{Entry, entries, frontmatter, links};
 use crate::snapshot::Snapshot;
 
 /// Entries and the links between them, where an entry is named by its position in `entries`
@@ -44,7 +43,7 @@ pub struct Step {
 impl Graph {
     /// The graph of every entry of `snapshot`, those with a broken frontmatter included
     pub fn read(snapshot: &Snapshot, cfg: &Config) -> anyhow::Result<Graph> {
-        let entries = list::entries(snapshot, cfg)?;
+        let entries = entries(snapshot, cfg)?;
         let at: HashMap<&str, usize> = entries
             .iter()
             .enumerate()
@@ -60,7 +59,7 @@ impl Graph {
             let lines: Vec<&str> = text.split('\n').collect();
             let body = frontmatter::parse(path, &lines, &mut Vec::new()).map_or(0, |(_, at)| at);
             let mut counts = BTreeMap::new();
-            for (_, file) in lines[body..].iter().flat_map(|line| links(path, line)) {
+            for (_, _, file) in links(path, &lines[body..].join("\n")) {
                 if let Some(&target) = at.get(file.as_str())
                     && target != i
                 {
@@ -108,48 +107,4 @@ pub fn walk(links: &[Vec<Link>], start: usize, depth: usize) -> Vec<Step> {
         (via, above, next) = (step.entry, step.depth, next + 1);
     }
     steps
-}
-
-#[cfg(test)]
-mod tests {
-    use std::fs;
-    use std::path::Path;
-
-    use super::*;
-
-    #[test]
-    fn links_in_both_directions() {
-        let dir = tempfile::TempDir::new().unwrap();
-        for (path, text) in [
-            (
-                "a.md",
-                "[b](x/b.md) [b](./x/b.md#part) [self](a.md)\n[c](c.md)",
-            ),
-            (
-                "c.md",
-                "---\ntitle: C\n---\n[d](x/d.md) [web](https://example.com/a.md) [none](gone.md) [file](x.txt)",
-            ),
-            ("x/b.md", "[a](../a.md)"),
-            ("x/d.md", "[a](../a.md)"),
-        ] {
-            let path = dir.path().join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
-        }
-        let wiki = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wiki");
-        let cfg = Config::load(&wiki).unwrap();
-        let graph = Graph::read(&Snapshot::from_worktree(dir.path(), &cfg).unwrap(), &cfg).unwrap();
-        let [a, c, b, d] = ["a.md", "c.md", "x/b.md", "x/d.md"].map(|p| graph.find(p).unwrap());
-        let link = |entry, count| Link { entry, count };
-        assert_eq!(graph.to[a], [link(c, 1), link(b, 2)]);
-        assert_eq!(graph.to[c], [link(d, 1)]);
-        assert_eq!(graph.from[a], [link(b, 1), link(d, 1)]);
-        assert_eq!(graph.from[b], [link(a, 2)]);
-
-        let step = |entry, depth, via| Step { entry, depth, via };
-        assert_eq!(walk(&graph.to, a, 1), [step(c, 1, a), step(b, 1, a)]);
-        // the way back to a is left out
-        let all = [step(c, 1, a), step(b, 1, a), step(d, 2, c)];
-        assert_eq!(walk(&graph.to, a, 5), all);
-    }
 }

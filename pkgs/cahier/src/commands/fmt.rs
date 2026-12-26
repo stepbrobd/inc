@@ -1,13 +1,13 @@
 //! `cahier fmt`
 
 use std::collections::HashSet;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::env;
+use std::path::Path;
 
 use anyhow::Context;
 use serde::Serialize;
 
-use super::check::{self, EDITED, Shown};
+use super::check::{self, EDITED};
 use super::{emit, emit_json};
 use crate::atomic;
 use crate::cli::FmtArgs;
@@ -15,13 +15,14 @@ use crate::config::Config;
 use crate::entry;
 use crate::exit::Exit;
 use crate::fmt::format_markdown;
-use crate::snapshot::{Snapshot, Target, below};
+use crate::problem::Problem;
+use crate::snapshot::{Snapshot, no_entry, resolve_to_write};
 
 #[derive(Serialize)]
 struct Report<'a> {
     /// The entries without a problem
     entries: usize,
-    problems: Vec<Shown<'a>>,
+    problems: &'a [Problem],
     formatted: &'a [String],
     refused: &'a [Refused<'a>],
 }
@@ -35,24 +36,14 @@ struct Refused<'a> {
 
 /// Formats the named entries, or every entry, then checks every entry and fails as the check does
 ///
-/// A named path is a file or a directory, relative to the working directory or absolute. A path that is missing,
-/// outside `root`, or names no entry is a usage error, and nothing is written then. Every file is formatted in memory
-/// before the first is written, and only a file whose bytes change is written. An entry that is not UTF-8 or has CRLF
-/// line endings is left to the check to report. An entry the formatter refuses, or one that was
-/// edited meanwhile, is left as written with a warning, which does not change the exit code. The text output prints `formatted <path>` for each file written and a warning
-/// line on stderr for each refused one, then what `check` prints. The JSON output is the object of `check` with the
-/// paths written as `formatted` and the refused entries with their reasons as `refused`.
+/// Every file is formatted in memory before the first is written. An entry that is not UTF-8 or has CRLF line endings
+/// is left to the check to report. One that the formatter refuses or that was edited meanwhile is left as written with
+/// a warning, which does not change the exit code.
 pub fn run(root: &Path, cfg: &Config, json: bool, args: &FmtArgs) -> anyhow::Result<Exit> {
     let snapshot = Snapshot::from_worktree(root, cfg)?;
     let mut targets: Vec<&str> = snapshot.paths().collect();
     if !args.paths.is_empty() {
-        let named = match named(root, &args.paths, &targets) {
-            Ok(named) => named,
-            Err(msg) => {
-                eprintln!("{msg}");
-                return Ok(Exit::Usage);
-            }
-        };
+        let named = named(root, &args.paths, &targets)?;
         targets.retain(|path| named.contains(path));
     }
     let mut changed = Vec::new();
@@ -83,7 +74,7 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &FmtArgs) -> anyhow::Res
     if json {
         let report = Report {
             entries: checked.entries.len(),
-            problems: check::shown(&checked.problems),
+            problems: &checked.problems,
             formatted: &formatted,
             refused: &refused,
         };
@@ -91,7 +82,7 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &FmtArgs) -> anyhow::Res
     } else {
         check::print_text(&checked)?;
     }
-    Ok(check::outcome(&checked.problems))
+    Ok(check::outcome(&checked))
 }
 
 // writes the new text of each path that still holds the bytes it was made from, and returns the paths written
@@ -123,49 +114,30 @@ fn save<'a>(
     Ok(formatted)
 }
 
-// the entries among `entries` that `paths` name, or the message of the usage error for the first that names none
+// the entries among `entries` that `paths` name, each an entry or a directory above some
 fn named<'a>(
     root: &Path,
-    paths: &[PathBuf],
+    paths: &[String],
     entries: &[&'a str],
-) -> Result<HashSet<&'a str>, String> {
-    let root = fs::canonicalize(root)
-        .map_err(|err| format!("Cannot resolve the root {}: {err}", root.display()))?;
+) -> anyhow::Result<HashSet<&'a str>> {
     let mut named = HashSet::new();
     for path in paths {
-        let shown = path.display();
-        match below(&root, path)? {
-            Some(Target::Dir(dir)) => {
-                let prefix = if dir.is_empty() {
-                    String::new()
-                } else {
-                    format!("{dir}/")
-                };
-                let inside: Vec<&str> = entries
-                    .iter()
-                    .copied()
-                    .filter(|entry| entry.starts_with(&prefix))
-                    .collect();
-                if inside.is_empty() {
-                    return Err(format!("{shown} holds no entry"));
-                }
-                named.extend(inside);
-            }
-            Some(Target::Missing(_)) => return Err(format!("{shown} does not exist")),
-            Some(Target::File(file)) => match entries.iter().find(|entry| **entry == file) {
-                Some(entry) => {
-                    named.insert(*entry);
-                }
-                None => return Err(format!("{shown} is not an entry")),
-            },
-            None => return Err(format!("{shown} is outside the root")),
+        let path = resolve_to_write(root, &env::current_dir()?, path)?;
+        let dir = format!("{path}/");
+        let before = |entry: &&&str| **entry == path || path.is_empty() || entry.starts_with(&dir);
+        let mut inside = entries.iter().filter(before).peekable();
+        if inside.peek().is_none() {
+            return Err(no_entry(root, &path));
         }
+        named.extend(inside);
     }
     Ok(named)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]

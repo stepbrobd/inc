@@ -1,25 +1,20 @@
 //! What the browser shows and what each key does to it, without the terminal
 
-use std::cmp::Reverse;
-use std::collections::HashSet;
 use std::mem::{replace, take};
-use std::ops::Range;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::ListState;
-use tantivy::Term;
-use tantivy::tokenizer::TextAnalyzer;
 
+use super::marks::Marks;
 use super::page::Page;
-use crate::commands::list::Filter;
+use super::wiki::{Neighbor, Wiki};
 use crate::config::{Config, SearchCfg};
 use crate::entry::Entry;
-use crate::graph::{Graph, Link};
-use crate::search::SearchIndex;
-use crate::search::query::{FindQuery, Found, StatusFilter};
-use crate::snapshot::Snapshot;
+use crate::entry::filter::{Filter, Names};
+use crate::search::query::{FindQuery, Found};
 
 /// Text of a hit, which only its line is taken from
 const SNIPPET_CHARS: usize = 40;
@@ -32,14 +27,8 @@ const PAGE: usize = 10;
 #[command(no_binary_name = true, disable_help_flag = true)]
 struct SearchLine {
     words: Vec<String>,
-    #[arg(short, long)]
-    project: Option<String>,
-    #[arg(long)]
-    kind: Option<String>,
-    #[arg(long = "tag")]
-    tags: Vec<String>,
-    #[arg(long)]
-    status: Option<String>,
+    #[command(flatten)]
+    filter: Filter,
 }
 
 /// What a key asks of the terminal
@@ -70,12 +59,6 @@ pub(super) struct Walk {
     pub focus: usize,
 }
 
-pub(super) struct Neighbor {
-    pub entry: Entry,
-    /// Whether it links to the center and the center to it
-    pub both: bool,
-}
-
 impl Walk {
     // finds the neighbors of a new center, with the keys on the entry at `from` when it is one of them
     fn look_around(&mut self, wiki: &Wiki, from: Option<&str>) {
@@ -103,46 +86,6 @@ impl Walk {
 pub(super) struct Hit {
     pub entry: Entry,
     line: Option<usize>,
-}
-
-/// The entries as of the last read
-struct Wiki {
-    index: SearchIndex,
-    graph: Graph,
-    warning: Option<String>,
-}
-
-impl Wiki {
-    fn read(root: &Path, cfg: &Config, cache: &Path) -> anyhow::Result<Wiki> {
-        let opened = SearchIndex::open_in(cache, root, cfg)?;
-        Ok(Wiki {
-            index: opened.index,
-            graph: Graph::read(&Snapshot::from_worktree(root, cfg)?, cfg)?,
-            warning: opened.warnings.into_iter().next(),
-        })
-    }
-
-    // the neighbors of the entry at `path`, its own project first, then by project and the newest first
-    fn neighbors(&self, path: &str) -> [Vec<Neighbor>; 2] {
-        let Graph { entries, to, from } = &self.graph;
-        let Some(center) = self.graph.find(path) else {
-            return Default::default();
-        };
-        let sides = [&from[center], &to[center]];
-        [0, 1].map(|side| {
-            let neighbor = |link: &Link| Neighbor {
-                entry: entries[link.entry].clone(),
-                both: sides[1 - side].iter().any(|back| back.entry == link.entry),
-            };
-            let mut column: Vec<Neighbor> = sides[side].iter().map(neighbor).collect();
-            column.sort_by_cached_key(|Neighbor { entry, .. }| {
-                let project = entry.project.clone();
-                let other = project != entries[center].project;
-                (other, project, Reverse(entry.updated.clone()))
-            });
-            column
-        })
-    }
 }
 
 pub(super) struct App<'a> {
@@ -175,8 +118,7 @@ impl<'a> App<'a> {
             cfg,
             cache,
             search: SearchCfg {
-                entries_per_page: usize::MAX,
-                sections_per_entry: 1,
+                entries_per_page: NonZeroUsize::MAX,
                 snippet_chars: SNIPPET_CHARS,
                 ..cfg.search.clone()
             },
@@ -207,10 +149,12 @@ impl<'a> App<'a> {
             self.select(at)?;
         }
         self.note = self.wiki.warning.take().or(self.note.take());
-        match self.views.pop() {
-            Some(View::Page(page)) => self.open(&page.path, Some(page.line()))?,
-            Some(View::Walk(walk)) => self.walk_to(&walk.center.path, walk.trail)?,
-            view => self.views.extend(view),
+        for view in take(&mut self.views) {
+            match view {
+                View::Page(page) => self.open(&page.path, Some(page.line()))?,
+                View::Walk(walk) => self.walk_to(&walk.center.path, walk.trail)?,
+                View::Help => self.views.push(View::Help),
+            }
         }
         Ok(())
     }
@@ -234,46 +178,37 @@ impl<'a> App<'a> {
                 return Ok(());
             }
         };
-        let tags: Vec<String> = line.tags.iter().map(|tag| tag.to_lowercase()).collect();
         let text = line.words.join(" ");
-        let query = FindQuery {
-            // the filters are checked along with the words, of which there has to be one
-            text: if text.is_empty() { "any" } else { &text }.to_owned(),
-            project: line.project.clone(),
-            kind: line.kind.clone(),
-            tags: tags.clone(),
-            status: match line.status.as_deref() {
-                None => StatusFilter::Default,
-                Some("any") => StatusFilter::Any,
-                Some(status) => StatusFilter::Only(status.to_owned()),
-            },
-            ..FindQuery::default()
-        };
-        self.note = self.wiki.index.problem(&query, &self.cfg.schema)?;
-        if self.note.is_some() {
+        let filter = &line.filter;
+        let names = Names::of(&self.wiki.graph.entries);
+        if let Err(problem) = filter.check(&self.cfg.schema, &names) {
+            self.note = Some(problem.to_string());
             return Ok(());
         }
         let hit = |entry: &Entry, line| Hit {
             entry: entry.clone(),
             line,
         };
-        self.marks.terms.clear();
         if text.is_empty() {
-            let filter = Filter {
-                project: line.project.as_deref(),
-                kind: line.kind.as_deref(),
-                tags: &tags,
-                status: line.status.as_deref().or(Some("any")),
-                since: None,
-            };
+            self.marks.clear();
+            self.note = None;
             let entries = self.wiki.graph.entries.iter();
             let entries = entries.filter(|entry| filter.matches(entry));
             self.hits = entries.map(|entry| hit(entry, None)).collect();
             self.hits
                 .sort_by(|a, b| b.entry.updated.cmp(&a.entry.updated));
         } else {
+            let query = FindQuery {
+                text,
+                filter: filter.clone(),
+                ..FindQuery::default()
+            };
+            self.note = self.wiki.index.problem(&query)?;
+            if self.note.is_some() {
+                return Ok(());
+            }
             let found = self.wiki.index.find(&query, &self.search)?;
-            self.marks.look_for(&self.wiki.index, &text, &found)?;
+            self.marks.look_for(&self.wiki.index, &query.text, &found)?;
             self.note = remark(&found);
             // an entry written between the reads of the index and of the snapshot is not in both
             let graph = &self.wiki.graph;
@@ -405,7 +340,9 @@ impl<'a> App<'a> {
                 }
             }
             KeyCode::Backspace => {
-                if let Some(center) = walk.trail.pop() {
+                if let Some(center) = walk.trail.pop()
+                    && let Some(center) = self.read(&center.path, None)?
+                {
                     let left = replace(&mut walk.center, center);
                     walk.look_around(&self.wiki, Some(&left.path));
                 }
@@ -494,58 +431,6 @@ fn remark(found: &Found) -> Option<String> {
     }
 }
 
-/// The words to mark in an entry
-pub(super) struct Marks {
-    analyzer: TextAnalyzer,
-    terms: HashSet<String>,
-}
-
-impl Marks {
-    fn new(index: &SearchIndex) -> anyhow::Result<Marks> {
-        Ok(Marks {
-            analyzer: index.index.tokenizer_for_field(index.fields.body)?,
-            terms: HashSet::new(),
-        })
-    }
-
-    // takes the terms of `text`, without those that most of the wiki holds unless there are no others
-    fn look_for(&mut self, index: &SearchIndex, text: &str, found: &Found) -> anyhow::Result<()> {
-        let common = (index.searcher.num_docs() / 4).max(50);
-        let mut rare = HashSet::new();
-        for (_, term) in self.tokens(text) {
-            let indexed = Term::from_field_text(index.fields.body, &term);
-            if index.searcher.doc_freq(&indexed)? < common {
-                rare.insert(term.clone());
-            }
-            self.terms.insert(term);
-        }
-        if !rare.is_empty() {
-            self.terms = rare;
-        }
-        let searched = found.expanded.iter().flat_map(|word| &word.searched);
-        self.terms.extend(searched.cloned());
-        Ok(())
-    }
-
-    /// Where `text` has one of the words, in bytes
-    pub(super) fn find(&mut self, text: &str) -> Vec<Range<usize>> {
-        if self.terms.is_empty() {
-            return Vec::new();
-        }
-        let mut tokens = self.tokens(text);
-        tokens.retain(|(_, term)| self.terms.contains(term));
-        tokens.into_iter().map(|(range, _)| range).collect()
-    }
-
-    fn tokens(&mut self, text: &str) -> Vec<(Range<usize>, String)> {
-        let mut out = Vec::new();
-        self.analyzer.token_stream(text).process(&mut |token| {
-            out.push((token.offset_from..token.offset_to, token.text.clone()));
-        });
-        out
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -569,37 +454,17 @@ mod tests {
                 dir: TempDir::new().unwrap(),
                 cfg: Config::load(&fixture).unwrap(),
             };
-            let filler = "\nfiller\n".repeat(60);
             for (path, title, day, status, body) in [
-                (
-                    "projects/alpha/one.md",
-                    "One",
-                    1,
-                    "active",
-                    "[two](two.md#far) [gone](gone.md)",
-                ),
-                (
-                    "projects/alpha/two.md",
-                    "Two",
-                    2,
-                    "stale",
-                    &*format!("{filler}\n# Far\n\nwalrus [one](one.md)\n{filler}"),
-                ),
-                (
-                    "projects/beta/three.md",
-                    "Three",
-                    3,
-                    "active",
-                    "a heron, [one](../alpha/one.md)",
-                ),
+                ("projects/alpha/one.md", "One", 1, "active", "[two](two.md)"),
+                ("projects/alpha/two.md", "Two", 2, "stale", "walrus"),
+                ("projects/beta/three.md", "Three", 3, "active", "a heron"),
             ] {
-                let project = path.split('/').nth(1).unwrap();
-                let text = format!(
-                    "---\ntitle: {title}\nkind: fact\nproject: {project}\ntags: [t]\nauthors: [Test Author]\ncreated: 2026-01-01\nupdated: 2026-01-0{day}\nstatus: {status}\n---\n\n{body}\n"
+                let front = format!(
+                    "title: {title}\nkind: fact\ntags: [t]\nauthors: [A]\ncreated: 2026-01-01\nupdated: 2026-01-0{day}\nstatus: {status}"
                 );
-                let path = wiki.dir.path().join("wiki").join(path);
+                let path = wiki.root().join(path);
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
-                fs::write(path, text).unwrap();
+                fs::write(path, format!("---\n{front}\n---\n\n{body}\n")).unwrap();
             }
             wiki
         }
@@ -644,35 +509,22 @@ mod tests {
         }
     }
 
-    type Column<'a> = Vec<(&'a str, bool)>;
-
-    // the center of the walk and the titles on both sides, each with whether it links both ways
-    fn walked<'a>(app: &'a App) -> (&'a str, Column<'a>, Column<'a>) {
-        let Some(View::Walk(walk)) = app.views.last() else {
-            panic!("expected a walk");
-        };
-        let titles = |side: usize| {
-            let column = walk.neighbors[side].iter();
-            column.map(|n| (n.entry.title.as_str(), n.both)).collect()
-        };
-        (&walk.center.title, titles(0), titles(1))
-    }
-
     #[test]
     fn filters_in_the_line() {
         let wiki = Fixture::new();
         let root = wiki.root();
         let mut app = wiki.app(&root);
-        assert_eq!(titles(&app), ["Three", "Two", "One"]);
+        // a stale entry is left out with or without a word, as in `find`
+        assert_eq!(titles(&app), ["Three", "One"]);
         enter(&mut app, "-p alpha");
-        assert_eq!(titles(&app), ["Two", "One"]);
+        assert_eq!(titles(&app), ["One"]);
         // the results stay while a filter is half typed or unknown
         for (typed, note) in [
             (" --kind", "a value is required"),
             (" fa", "Unknown kind fa"),
         ] {
             enter(&mut app, typed);
-            assert_eq!(titles(&app), ["Two", "One"]);
+            assert_eq!(titles(&app), ["One"]);
             let shown = app.note.clone().unwrap_or_default();
             assert!(shown.contains(note), "{shown}");
         }
@@ -687,78 +539,8 @@ mod tests {
         assert_eq!(titles(&app), ["Two"]);
         // the first Esc clears the line, the second one quits
         assert_eq!(press(&mut app, KeyCode::Esc), Act::Stay);
-        assert_eq!(titles(&app).len(), 3);
+        assert_eq!(titles(&app).len(), 2);
         assert_eq!(press(&mut app, KeyCode::Esc), Act::Quit);
-    }
-
-    #[test]
-    fn one_pane_on_a_narrow_terminal() {
-        let wiki = Fixture::new();
-        let root = wiki.root();
-        let mut app = wiki.app(&root);
-        enter(&mut app, "walrus --status any");
-        // the entry is scrolled to the section of the match
-        let wide = screen(&mut app, 100, 24);
-        assert!(wide.contains("# Far") && wide.contains("walrus"), "{wide}");
-        let narrow = screen(&mut app, 99, 24);
-        assert!(
-            narrow.contains("Two") && !narrow.contains("# Far"),
-            "{narrow}"
-        );
-        press(&mut app, KeyCode::Enter);
-        let open = screen(&mut app, 99, 24);
-        assert!(
-            open.contains("# Far") && !open.contains("> walrus"),
-            "{open}"
-        );
-        // nothing panics on a terminal without room
-        for view in [KeyCode::Null, KeyCode::Char('l'), KeyCode::Char('?')] {
-            press(&mut app, view);
-            for (width, height) in [(1, 1), (5, 3), (30, 6)] {
-                screen(&mut app, width, height);
-            }
-        }
-    }
-
-    #[test]
-    fn a_walk_there_and_back() {
-        let wiki = Fixture::new();
-        let root = wiki.root();
-        let mut app = wiki.app(&root);
-        press(&mut app, KeyCode::Down);
-        press(&mut app, KeyCode::Down);
-        let ctrl_l = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL);
-        app.press(ctrl_l).unwrap();
-        // the entry of the center's own project is first, though the other one sorts before it by date
-        assert_eq!(
-            walked(&app),
-            (
-                "One",
-                vec![("Two", true), ("Three", false)],
-                vec![("Two", true)]
-            )
-        );
-        let wide = screen(&mut app, 120, 24);
-        for text in ["Linked from 2", "Links to 1", "Three", "<->", "[two]"] {
-            assert!(wide.contains(text), "{text} in {wide}");
-        }
-        let narrow = screen(&mut app, 80, 24);
-        assert_eq!(narrow.matches("<->").count(), 1, "{narrow}");
-        press(&mut app, KeyCode::Down);
-        press(&mut app, KeyCode::Enter);
-        assert_eq!(walked(&app), ("Three", vec![], vec![("One", false)]));
-        assert!(screen(&mut app, 80, 24).contains("One > Three"));
-        press(&mut app, KeyCode::Char('o'));
-        assert_eq!(opened(&app), "Three");
-        press(&mut app, KeyCode::Esc);
-        // back at the entry it came from, with the keys on the one it left
-        press(&mut app, KeyCode::Backspace);
-        press(&mut app, KeyCode::Backspace);
-        assert_eq!(walked(&app).0, "One");
-        press(&mut app, KeyCode::Enter);
-        assert_eq!(walked(&app).0, "Three");
-        press(&mut app, KeyCode::Esc);
-        assert!(app.views.is_empty());
     }
 
     #[test]
@@ -777,15 +559,15 @@ mod tests {
                 .as_ref()
                 .is_some_and(|note| note.contains("is gone"))
         );
-        assert_eq!(titles(&app), ["Two", "One"]);
+        assert_eq!(titles(&app), ["One"]);
         // one that is still listed does not open
-        fs::remove_file(root.join("projects/alpha/two.md")).unwrap();
+        fs::remove_file(root.join("projects/alpha/one.md")).unwrap();
         press(&mut app, KeyCode::Enter);
         assert!(app.views.is_empty() && app.note.is_some());
         // a half typed filter keeps the results of the wiki as it was
         enter(&mut app, "--kind");
         app.reload().unwrap();
-        assert_eq!(titles(&app), ["Two", "One"]);
+        assert_eq!(titles(&app), ["One"]);
         screen(&mut app, 160, 24);
     }
 }

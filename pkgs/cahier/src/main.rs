@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use cahier::cli::{Cli, Command, carry_root};
+use cahier::cli::{Cli, Command};
 use cahier::commands;
 use cahier::config::{self, Config};
-use cahier::exit::Exit;
+use cahier::exit::{Exit, Usage};
+use cahier::shell::carry_root;
 use clap::Parser;
 
 fn main() -> ExitCode {
@@ -46,7 +47,8 @@ fn finish(result: anyhow::Result<Exit>) -> ExitCode {
         Ok(exit) => exit.into(),
         Err(err) => {
             eprintln!("{err:#}");
-            Exit::Failed.into()
+            let usage = err.is::<Usage>();
+            if usage { Exit::Usage } else { Exit::Failed }.into()
         }
     }
 }

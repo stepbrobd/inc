@@ -12,7 +12,8 @@ use ratatui::symbols;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState, Paragraph};
 
-use super::app::{App, Marks, View, Walk};
+use super::app::{App, View, Walk};
+use super::marks::Marks;
 use super::page::{Page, wrap};
 use crate::commands::list;
 use crate::entry::Entry;

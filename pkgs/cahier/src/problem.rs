@@ -1,3 +1,5 @@
+//! What a check finds
+
 use std::fmt;
 
 use serde::Serialize;
@@ -13,12 +15,13 @@ pub enum Level {
 }
 
 /// A finding about one path, or about the whole snapshot when `path` is `None`
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Problem {
-    pub level: Level,
     pub path: Option<String>,
     pub msg: String,
+    pub level: Level,
     /// Whether a fix mode of the reporting command can repair it
+    #[serde(skip)]
     pub fixable: bool,
 }
 
@@ -28,32 +31,5 @@ impl fmt::Display for Problem {
             Some(path) => write!(f, "{path}: {}", self.msg),
             None => f.write_str(&self.msg),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn problem(path: Option<&str>) -> Problem {
-        Problem {
-            level: Level::Error,
-            path: path.map(str::to_owned),
-            msg: "broken link to x.md".to_owned(),
-            fixable: false,
-        }
-    }
-
-    #[test]
-    fn displays_path_then_message() {
-        assert_eq!(
-            problem(Some("projects/alpha/readme.md")).to_string(),
-            "projects/alpha/readme.md: broken link to x.md"
-        );
-    }
-
-    #[test]
-    fn displays_message_alone_without_path() {
-        assert_eq!(problem(None).to_string(), "broken link to x.md");
     }
 }

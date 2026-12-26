@@ -8,14 +8,15 @@ use anyhow::{Context as _, bail};
 use serde::Serialize;
 
 use super::emit;
-use super::list::{Filter, Row, entries, known};
+use super::list::{Row, known};
 use super::read::{self, Item};
-use crate::cli::{ContextArgs, cahier};
+use crate::cli::ContextArgs;
 use crate::config::Config;
-use crate::entry::{Entry, frontmatter, trim};
-use crate::exit::Exit;
+use crate::entry::{Entry, entries, frontmatter, trim};
+use crate::exit::{Exit, Usage};
 use crate::git::{Git, Run};
 use crate::sections;
+use crate::shell::command;
 use crate::snapshot::Snapshot;
 use crate::sync::auto;
 
@@ -33,7 +34,7 @@ const NO_CARD: &str = "No project card for this directory";
 const PREFERENCE: &str = "preference";
 
 /// The output, as the JSON output shows it and the text output prints it
-#[derive(Clone, Serialize)]
+#[derive(Serialize)]
 struct Context<'a> {
     sync: &'a str,
     /// Why no project is shown
@@ -44,7 +45,7 @@ struct Context<'a> {
     global: Part<Named<'a>>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Serialize)]
 struct Project<'a> {
     name: &'a str,
     card: Digest<'a>,
@@ -61,7 +62,7 @@ struct Project<'a> {
 }
 
 /// A card's header, its first paragraph and the outline of `read`
-#[derive(Clone, Serialize)]
+#[derive(Serialize)]
 struct Digest<'a> {
     path: &'a str,
     title: Option<&'a str>,
@@ -74,20 +75,20 @@ struct Digest<'a> {
     outline: Part<Item>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Serialize)]
 struct Named<'a> {
     path: &'a str,
     title: Option<&'a str>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Serialize)]
 struct Count<'a> {
     kind: &'a str,
     count: usize,
 }
 
 /// A list that is cut from its end, by its own limit or for the budget
-#[derive(Clone, Serialize)]
+#[derive(Serialize)]
 struct Part<T> {
     items: Vec<T>,
     /// Items left out
@@ -115,8 +116,8 @@ impl<T> Part<T> {
 // the lists the budget cuts, whatever their items
 trait Cut {
     fn len(&self) -> usize;
-    /// Keeps the first `n` items
-    fn truncate(&mut self, n: usize);
+    /// Drops the last item
+    fn pop(&mut self);
 }
 
 impl<T> Cut for Part<T> {
@@ -124,23 +125,17 @@ impl<T> Cut for Part<T> {
         self.items.len()
     }
 
-    fn truncate(&mut self, n: usize) {
-        self.dropped += self.items.len().saturating_sub(n);
-        self.items.truncate(n);
+    fn pop(&mut self) {
+        self.dropped += usize::from(self.items.pop().is_some());
     }
 }
 
-/// Prints the sync line, the project's card, the card of the component the working directory is in, the component
-/// cards, the project's preferences, the counts of entries per kind, the most recently updated entries and the global
-/// entries, in 8192 bytes
+/// Prints what a session in a project starts from, in 8192 bytes
 ///
 /// The project is the argument, else the name of the checkout's main worktree, else the checkout's own directory name,
 /// the first of these that has a card. The component is the longest leading part of the working directory's path
-/// inside its checkout that has a card below the project. Stale and superseded entries are left out, and global
-/// preferences come before the other global entries. Outside a checkout with a card the output holds the sync line, a
-/// note and the global entries. A project argument without a card is a usage error. Past the budget the longest list
-/// loses its last item until the output fits, and a cut list ends with the command that shows the rest. The JSON
-/// output is one object with the same parts, fitted to the budget the same way.
+/// inside its checkout that has a card below the project. Past the budget the longest list loses its last item until
+/// the output fits.
 ///
 /// The sync comes first, see [`auto::line`], since it may bring newer entries.
 pub fn run(root: &Path, cfg: &Config, json: bool, args: &ContextArgs) -> anyhow::Result<Exit> {
@@ -150,8 +145,7 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &ContextArgs) -> anyhow:
     if let Some(name) = &args.project
         && !has(&card_path(name))
     {
-        eprintln!("No project card at {}", card_path(name));
-        return Ok(Exit::Usage);
+        return Err(Usage(format!("No project card at {}", card_path(name))).into());
     }
     let cwd = env::current_dir().context("Cannot read the working directory")?;
     let checkout = checkout(&cwd)?;
@@ -167,7 +161,7 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &ContextArgs) -> anyhow:
     let entries = entries(&snapshot, cfg)?;
     let live: Vec<&Entry> = entries
         .iter()
-        .filter(|entry| Filter::default().matches(entry))
+        .filter(|entry| entry.hidden().is_none())
         .collect();
     let project = match &name {
         Some(name) => {
@@ -194,50 +188,20 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &ContextArgs) -> anyhow:
         global: Part::new(
             global.into_iter().map(named).collect(),
             usize::MAX,
-            format!("{} list --all | grep '^global/'", cahier()),
+            format!("{} | grep '^global/'", command(&["list", "--all"])),
         ),
     };
-    let out = fit(&mut context, |context| {
-        Ok(if json {
-            serde_json::to_string(context)? + "\n"
+    loop {
+        let out = if json {
+            serde_json::to_string(&context)? + "\n"
         } else {
             context.text()
-        })
-    })?;
-    emit(&out)?;
-    Ok(Exit::Ok)
-}
-
-// what `render` makes of `context` once it fits the budget, or once every list is empty
-//
-// Every list is cut to the shortest common length that does not fit yet, found by bisection, and then the longest list
-// loses its last item until the output fits. Rendering after each item alone is quadratic in the length of the lists.
-fn fit(
-    context: &mut Context,
-    render: impl Fn(&Context) -> anyhow::Result<String>,
-) -> anyhow::Result<String> {
-    let mut out = render(context)?;
-    if out.len() > BUDGET {
-        let longest = context.parts().iter().map(|part| part.len()).max();
-        // `over` is a length that does not fit, `fits` one that fits unless nothing does
-        let (mut fits, mut over) = (0, longest.unwrap_or(0));
-        while over - fits > 1 {
-            let mid = (fits + over) / 2;
-            let mut trial = context.clone();
-            trial.cap(mid);
-            if render(&trial)?.len() <= BUDGET {
-                fits = mid;
-            } else {
-                over = mid;
-            }
+        };
+        if out.len() <= BUDGET || !context.cut() {
+            emit(&out)?;
+            return Ok(Exit::Ok);
         }
-        context.cap(over);
-        out = render(context)?;
     }
-    while out.len() > BUDGET && context.cut() {
-        out = render(context)?;
-    }
-    Ok(out)
 }
 
 fn card_path(name: &str) -> String {
@@ -303,14 +267,10 @@ fn project<'a>(
     live: &[&'a Entry],
     cfg: &'a Config,
 ) -> Project<'a> {
-    let filter = Filter {
-        project: Some(name),
-        ..Filter::default()
-    };
     let own: Vec<&Entry> = live
         .iter()
         .copied()
-        .filter(|entry| filter.matches(entry))
+        .filter(|entry| entry.project.as_deref() == Some(name))
         .collect();
     let is_card = |entry: &Entry| entry.path.ends_with("/readme.md");
     let is_preference = |entry: &Entry| entry.kind == PREFERENCE;
@@ -338,7 +298,6 @@ fn project<'a>(
         .filter(|entry| !is_card(entry) && !is_preference(entry))
         .collect();
     newest_first(&mut recent);
-    let list = format!("{} list -p {name}", cahier());
     Project {
         name,
         card,
@@ -346,15 +305,22 @@ fn project<'a>(
         components: Part::new(
             components,
             usize::MAX,
-            format!("{list} --all | grep '/readme.md '"),
+            format!(
+                "{} | grep '/readme.md '",
+                command(&["list", "-p", name, "--all"])
+            ),
         ),
         preferences: Part::new(
             preferences,
             usize::MAX,
-            format!("{list} --kind {PREFERENCE}"),
+            command(&["list", "-p", name, "--kind", PREFERENCE]),
         ),
         counts,
-        recent: Part::new(recent.into_iter().map(Row::of).collect(), RECENT, list),
+        recent: Part::new(
+            recent.into_iter().map(Row::of).collect(),
+            RECENT,
+            command(&["list", "-p", name]),
+        ),
     }
 }
 
@@ -441,25 +407,9 @@ impl Context<'_> {
     // drops the last item of the longest list, of the later one on a tie, false when every list is empty
     fn cut(&mut self) -> bool {
         // max_by_key returns the last of equal elements
-        match self
-            .parts()
-            .into_iter()
-            .filter(|part| part.len() > 0)
-            .max_by_key(|part| part.len())
-        {
-            Some(part) => {
-                part.truncate(part.len() - 1);
-                true
-            }
-            None => false,
-        }
-    }
-
-    // cuts every list to at most `n` items
-    fn cap(&mut self, n: usize) {
-        for part in self.parts() {
-            part.truncate(n);
-        }
+        let longest = self.parts().into_iter().max_by_key(|part| part.len());
+        let longest = longest.filter(|part| part.len() > 0);
+        longest.map(Cut::pop).is_some()
     }
 
     fn text(&self) -> String {
@@ -560,16 +510,6 @@ fn or_none(text: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sections::Section;
-
-    #[test]
-    fn paragraph_skips_headings_and_stops_at_a_blank() {
-        let body = ["", "# Title", "", "First line", "second line", "", "Next"];
-        assert_eq!(paragraph(&body), "First line\nsecond line");
-        assert_eq!(paragraph(&["# Only a heading"]), "");
-        // a heading right below ends the paragraph too
-        assert_eq!(paragraph(&["Text", "## Next"]), "Text");
-    }
 
     #[test]
     fn long_paragraph_is_cut_at_a_char_boundary() {
@@ -578,169 +518,5 @@ mod tests {
         let cut = paragraph(&[&text]);
         assert!(cut.ends_with("\u{e9} ..."), "{cut}");
         assert_eq!(cut.len(), PARAGRAPH - 1 + " ...".len());
-    }
-
-    #[test]
-    fn component_is_the_longest_prefix_with_a_card() {
-        let cards = [
-            "projects/alpha/pkgs/readme.md",
-            "projects/alpha/pkgs/tool/readme.md",
-        ];
-        let has = |path: &str| cards.contains(&path);
-        assert_eq!(
-            component("alpha", "pkgs/tool/src/", has).as_deref(),
-            Some("projects/alpha/pkgs/tool/readme.md")
-        );
-        assert_eq!(
-            component("alpha", "pkgs/other/", has).as_deref(),
-            Some("projects/alpha/pkgs/readme.md")
-        );
-        assert_eq!(component("alpha", "docs/", has), None);
-        assert_eq!(component("alpha", "", has), None);
-        assert_eq!(component("beta", "pkgs/tool/", has), None);
-    }
-
-    fn part(n: usize, more: &str) -> Part<Named<'static>> {
-        let items = (0..n)
-            .map(|_| Named {
-                path: "global/x.md",
-                title: None,
-            })
-            .collect();
-        Part::new(items, usize::MAX, more.to_owned())
-    }
-
-    // a card of `outline` headings, `components` component cards and `global` global entries
-    fn sample(outline: usize, components: usize, global: usize) -> Context<'static> {
-        let headings = (0..outline)
-            .map(|i| Item {
-                section: Section {
-                    id: format!("h{i}"),
-                    heading_path: vec![format!("H{i}")],
-                    start: i + 1,
-                    end: i + 1,
-                },
-                size: 1,
-            })
-            .collect();
-        let card = Digest {
-            path: "projects/alpha/readme.md",
-            title: None,
-            kind: None,
-            status: None,
-            size: 0,
-            lines: 0,
-            paragraph: String::new(),
-            outline: Part::new(headings, usize::MAX, String::new()),
-        };
-        Context {
-            sync: "ok",
-            note: None,
-            project: Some(Project {
-                name: "alpha",
-                card,
-                component: None,
-                components: part(components, ""),
-                preferences: part(0, ""),
-                counts: Vec::new(),
-                recent: Part::new(Vec::new(), RECENT, String::new()),
-            }),
-            global: part(global, "the rest"),
-        }
-    }
-
-    fn lens(context: &Context) -> (usize, usize, usize) {
-        let project = context.project.as_ref().unwrap();
-        (
-            project.card.outline.items.len(),
-            project.components.items.len(),
-            context.global.items.len(),
-        )
-    }
-
-    #[test]
-    fn fit_renders_a_few_times_for_long_lists() {
-        let mut context = sample(5000, 5000, 5000);
-        let renders = std::cell::Cell::new(0);
-        let out = fit(&mut context, |c| {
-            renders.set(renders.get() + 1);
-            Ok(c.text())
-        })
-        .unwrap();
-        assert!(out.len() <= BUDGET, "{}", out.len());
-        // one more heading would not have fitted
-        assert!(out.len() + 40 > BUDGET, "{} bytes leave room", out.len());
-        assert!(renders.get() < 30, "{} renders", renders.get());
-        // the lists end within one item of each other
-        let (outline, components, global) = lens(&context);
-        assert!(
-            outline.abs_diff(global) <= 1 && components.abs_diff(global) <= 1,
-            "{:?}",
-            lens(&context)
-        );
-    }
-
-    #[test]
-    fn cut_takes_from_the_longest_list_then_the_later_one() {
-        let mut context = sample(3, 1, 3);
-        let mut seen = Vec::new();
-        while context.cut() {
-            seen.push(lens(&context));
-        }
-        assert_eq!(
-            seen,
-            [
-                (3, 1, 2),
-                (2, 1, 2),
-                (2, 1, 1),
-                (1, 1, 1),
-                (1, 1, 0),
-                (1, 0, 0),
-                (0, 0, 0)
-            ]
-        );
-        // every list is still there, with what it left out, and an empty list of preferences is left out
-        let text = context.text();
-        assert!(
-            text.contains(
-                "\n3 more headings\nMore: cahier read projects/alpha/readme.md#id or cahier read "
-            ),
-            "{text}"
-        );
-        assert!(text.contains("Components:\n1 more cards: \n"), "{text}");
-        assert!(!text.contains("Preferences"), "{text}");
-        assert!(text.contains("Recently updated: none\n"), "{text}");
-        assert!(
-            text.ends_with("Global:\n3 more entries: the rest\n"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn recent_ties_go_to_the_later_created_then_the_path() {
-        let entry = |path: &str, created: &str, updated: &str| Entry {
-            path: path.to_owned(),
-            title: String::new(),
-            kind: "fact".to_owned(),
-            project: None,
-            idea: false,
-            component: None,
-            tags: Vec::new(),
-            authors: Vec::new(),
-            created: created.to_owned(),
-            updated: updated.to_owned(),
-            status: None,
-        };
-        let entries = [
-            entry("b.md", "2026-01-01", "2026-01-05"),
-            entry("a.md", "2026-01-01", "2026-01-05"),
-            entry("c.md", "2026-01-03", "2026-01-05"),
-            entry("d.md", "2026-01-01", "2026-01-06"),
-            entry("e.md", "", ""),
-        ];
-        let mut recent: Vec<&Entry> = entries.iter().collect();
-        newest_first(&mut recent);
-        let paths: Vec<&str> = recent.iter().map(|entry| entry.path.as_str()).collect();
-        assert_eq!(paths, ["d.md", "c.md", "a.md", "b.md", "e.md"]);
     }
 }

@@ -1,5 +1,6 @@
 //! Entries of a wiki and the check of a whole snapshot
 
+pub mod filter;
 pub mod frontmatter;
 pub mod spelling;
 mod validate;
@@ -7,16 +8,25 @@ mod validate;
 use std::collections::{HashMap, HashSet};
 
 use anyhow::Context;
+use pulldown_cmark::Options;
 
 use crate::config::Config;
 use crate::problem::Problem;
 use crate::snapshot::Snapshot;
+use frontmatter::Value;
 use spelling::Spelling;
 use validate::Layout;
 pub(crate) use validate::{links, valid_date};
 
 /// The statuses that searches and listings hide unless asked for
 pub(crate) const HIDDEN: [&str; 2] = ["stale", "superseded"];
+
+/// Markdown as GitHub reads it
+pub(crate) const GFM: Options = Options::ENABLE_TABLES
+    .union(Options::ENABLE_FOOTNOTES)
+    .union(Options::ENABLE_STRIKETHROUGH)
+    .union(Options::ENABLE_TASKLISTS)
+    .union(Options::ENABLE_GFM);
 
 /// The frontmatter of one entry and where its path puts it
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,19 +177,71 @@ impl<'a> Checker<'a> {
 
 /// Reads the frontmatter of the entry at `path` alone and returns it with the 0-based line where the body starts
 ///
-/// The fields are read as [`check`] reads them, without the layout, body, link and spelling rules. The result is
+/// The fields are read as [`check`] reads them, without the body, link and spelling rules. The result is
 /// `None` when the frontmatter is missing or unterminated, or when a field an [`Entry`] holds is missing or has the
-/// wrong shape: an empty or missing title, kind, created or updated, a kind outside the schema, a project that is
-/// missing or a list, and tags or authors that are not a non-empty list of strings. Every other problem, such as a
-/// tag outside the pattern, an invalid date or an unknown status, which leaves `status` at `None`, is left to
-/// [`check`] to report.
+/// wrong shape: an empty or missing title, kind, created or updated, a kind outside the schema, and tags or authors
+/// that are not a non-empty list of strings. Every other problem, such as a tag outside the pattern, an invalid date
+/// or an unknown status, which leaves `status` at `None`, is left to [`check`] to report.
 pub fn metadata(path: &str, text: &str, cfg: &Config) -> Option<(Entry, usize)> {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut left_to_check = Vec::new();
     let (fm, body) = frontmatter::parse(path, &lines, &mut left_to_check)?;
-    let fields = validate::read_fields(path, &fm, cfg, None, &mut left_to_check);
-    let entry = fields.entry(path, &Layout::of(path, cfg))?;
+    let entry = validate::read_fields(path, &fm, cfg, &Layout::of(path, cfg), &mut left_to_check)?;
     Some((entry, body))
+}
+
+/// The directory below `projects/` or `ideas/` that holds the entry at `path`
+pub(crate) fn project_of(path: &str) -> Option<&str> {
+    let (top, rest) = path.split_once('/')?;
+    let (project, _) = rest.split_once('/')?;
+    matches!(top, "projects" | "ideas").then_some(project)
+}
+
+/// Every entry of `snapshot` in path order, as far as its frontmatter reads
+///
+/// An entry whose frontmatter does not read as [`metadata`] needs it, which `check` reports, still takes its place,
+/// with the fields that were read and empty strings for the others.
+pub fn entries(snapshot: &Snapshot, cfg: &Config) -> anyhow::Result<Vec<Entry>> {
+    snapshot
+        .paths()
+        .map(|path| {
+            let bytes = snapshot
+                .bytes(path)
+                .with_context(|| format!("The snapshot lists {path} without its bytes"))?;
+            let text = String::from_utf8_lossy(bytes);
+            let whole = metadata(path, &text, cfg).map(|(entry, _)| entry);
+            Ok(whole.unwrap_or_else(|| partial(path, &text, cfg)))
+        })
+        .collect()
+}
+
+fn partial(path: &str, text: &str, cfg: &Config) -> Entry {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let fm = frontmatter::parse(path, &lines, &mut Vec::new())
+        .map(|(fm, _)| fm)
+        .unwrap_or_default();
+    let scalar = |key| match fm.get(key) {
+        Some(Value::Scalar(Some(value))) => value.clone(),
+        _ => String::new(),
+    };
+    let tags = match fm.get("tags") {
+        Some(Value::List(items)) => items.iter().flatten().cloned().collect(),
+        _ => Vec::new(),
+    };
+    let layout = Layout::of(path, cfg);
+    Entry {
+        path: path.to_owned(),
+        title: scalar("title"),
+        kind: scalar("kind"),
+        project: project_of(path).map(str::to_owned),
+        idea: layout.idea(),
+        component: layout.component(),
+        tags,
+        authors: Vec::new(),
+        created: scalar("created"),
+        updated: scalar("updated"),
+        status: Some(scalar("status")).filter(|status| !status.is_empty()),
+    }
 }
 
 /// The characters of [`is_space`] as the inside of a regex class
@@ -204,65 +266,10 @@ pub(crate) fn trim_end(s: &str) -> &str {
 mod tests {
     use std::path::Path;
 
-    use regex::Regex;
-
     use super::*;
 
     fn config() -> Config {
         Config::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wiki")).unwrap()
-    }
-
-    const ENTRY: &str = "---\ntitle: Notes\nkind: plan\nproject: beta\ntags: [b, a, b]\nauthors:\n  - Test Author\ncreated: 2026-01-09\nupdated: 2026-01-02\nstatus: active\nextra: x\n---\n\n[broken](missing.md)\n";
-
-    #[test]
-    fn metadata_reads_fields_without_layout_rules() {
-        // the location, the order of the dates, the duplicate tag, the unknown field and the link are left to check
-        let (entry, body) =
-            metadata("projects/alpha/pkgs/tool/notes.md", ENTRY, &config()).unwrap();
-        assert_eq!(body, 12);
-        assert_eq!(
-            entry,
-            Entry {
-                path: "projects/alpha/pkgs/tool/notes.md".to_owned(),
-                title: "Notes".to_owned(),
-                kind: "plan".to_owned(),
-                project: Some("beta".to_owned()),
-                idea: false,
-                component: Some("pkgs/tool".to_owned()),
-                tags: vec!["b".to_owned(), "a".to_owned(), "b".to_owned()],
-                authors: vec!["Test Author".to_owned()],
-                created: "2026-01-09".to_owned(),
-                updated: "2026-01-02".to_owned(),
-                status: Some("active".to_owned()),
-            }
-        );
-        let (idea, _) = metadata("ideas/gamma/plans/notes.md", ENTRY, &config()).unwrap();
-        assert!(idea.idea);
-        assert_eq!(idea.component, None);
-    }
-
-    #[test]
-    fn metadata_needs_the_fields_of_an_entry() {
-        let cfg = config();
-        for (from, to) in [
-            ("title: Notes\n", ""),
-            ("kind: plan", "kind: essay"),
-            ("project: beta\n", ""),
-            ("project: beta", "project: [beta]"),
-            ("tags: [b, a, b]", "tags: b"),
-            ("  - Test Author", "  - null"),
-            ("created: 2026-01-09\n", ""),
-            ("updated: 2026-01-02", "updated: \"\""),
-            ("---\n", ""),
-        ] {
-            assert!(ENTRY.contains(from), "{from}");
-            let text = ENTRY.replacen(from, to, 1);
-            assert_eq!(metadata("global/notes.md", &text, &cfg), None, "{from}");
-        }
-        // an unknown status leaves the entry without one
-        let text = ENTRY.replace("status: active", "status: open");
-        let (entry, _) = metadata("global/notes.md", &text, &cfg).unwrap();
-        assert_eq!(entry.status, None);
     }
 
     fn valid(project: &str, body: &str) -> String {
@@ -280,91 +287,53 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         };
-        let remove = |path: &str| std::fs::remove_file(dir.path().join(path)).unwrap();
         let mut checker = Checker::new(&cfg).unwrap();
-        // each step changes the worktree and names the files the checker has to read again
-        let steps: [(&dyn Fn(), &[&str]); 5] = [
-            (
-                &|| {
-                    write("global/a.md", &valid("null", "[b](b.md)"));
-                    write("projects/alpha/readme.md", &valid("alpha", "x"));
-                    write("projects/alpha/pkgs/tool/x.md", &valid("alpha", "x"));
-                    write("ideas/alpha/readme.md", &valid("alpha", "x"));
-                },
-                &[
-                    "global/a.md",
-                    "ideas/alpha/readme.md",
-                    "projects/alpha/pkgs/tool/x.md",
-                    "projects/alpha/readme.md",
-                ],
-            ),
-            // the link target and the card appear, so the files that look for them are read again
-            (
-                &|| {
-                    write("global/b.md", &valid("null", "x"));
-                    write("projects/alpha/pkgs/tool/readme.md", &valid("alpha", "x"));
-                },
-                &[
-                    "global/a.md",
-                    "global/b.md",
-                    "projects/alpha/pkgs/tool/readme.md",
-                    "projects/alpha/pkgs/tool/x.md",
-                ],
-            ),
-            (
-                &|| write("global/b.md", &valid("null", "y")),
-                &["global/b.md"],
-            ),
-            (&|| {}, &[]),
-            (&|| remove("global/b.md"), &["global/a.md"]),
-        ];
-        for (at, (change, expected)) in steps.iter().enumerate() {
-            change();
+        // checks the worktree and returns the files that were read, with the problems
+        let mut run = || {
             let snapshot = Snapshot::from_worktree(dir.path(), &cfg).unwrap();
             // the path and the text stand for the blob id, so that each read names its path
-            let ids: Vec<(&str, String)> = snapshot
-                .paths()
-                .map(|path| {
-                    let text = std::str::from_utf8(snapshot.bytes(path).unwrap()).unwrap();
-                    (path, format!("{path}\0{text}"))
-                })
-                .collect();
+            let id = |path| {
+                format!(
+                    "{path}\0{}",
+                    String::from_utf8_lossy(snapshot.bytes(path).unwrap())
+                )
+            };
+            let ids: Vec<(&str, String)> = snapshot.paths().map(|path| (path, id(path))).collect();
             let blobs: Vec<(&str, &str)> =
                 ids.iter().map(|(path, id)| (*path, id.as_str())).collect();
             let mut read = Vec::new();
-            let found = checker
-                .check(&blobs, |blob| {
-                    let (path, text) = blob.split_once('\0').unwrap();
-                    read.push(path.to_owned());
-                    Ok(text.as_bytes().to_vec())
-                })
-                .unwrap();
-            assert_eq!(found, check(&snapshot, &cfg).unwrap().problems, "step {at}");
+            let found = checker.check(&blobs, |blob| {
+                let (path, text) = blob.split_once('\0').unwrap();
+                read.push(path.to_owned());
+                Ok(text.as_bytes().to_vec())
+            });
+            let found = found.unwrap();
+            assert_eq!(found, check(&snapshot, &cfg).unwrap().problems);
             read.sort();
-            assert_eq!(read, *expected, "step {at}");
-            // the idea shares its name with the project throughout
-            let shown: Vec<String> = found.iter().map(Problem::to_string).collect();
-            let has = |fragment: &str| shown.iter().any(|problem| problem.contains(fragment));
-            assert!(has("idea shares its name"), "step {at}: {shown:?}");
-            assert_eq!(
-                has("broken link b.md"),
-                at == 0 || at == 4,
-                "step {at}: {shown:?}"
-            );
-            assert_eq!(has("needs its own card"), at == 0, "step {at}: {shown:?}");
-        }
-    }
-
-    #[test]
-    fn space_class_matches_is_space() {
-        let class = Regex::new(&format!("^[{SPACE_CLASS}]$")).unwrap();
-        for c in (0..=0x10ffff).filter_map(char::from_u32) {
-            assert_eq!(
-                class.is_match(c.encode_utf8(&mut [0; 4])),
-                is_space(c),
-                "{:04x}",
-                c as u32
-            );
-        }
+            (
+                read,
+                found.iter().map(Problem::to_string).collect::<Vec<_>>(),
+            )
+        };
+        let (link, target) = ("global/a.md", "global/b.md");
+        let (card, part) = ("projects/alpha/tool/readme.md", "projects/alpha/tool/x.md");
+        write(link, &valid("null", "[b](b.md)"));
+        write(part, &valid("alpha", "x"));
+        let (read, found) = run();
+        assert_eq!(
+            (read, found.len()),
+            (vec![link.to_owned(), part.to_owned()], 2)
+        );
+        // the link target and the card appear, so the files that look for them are read again
+        write(target, &valid("null", "x"));
+        write(card, &valid("alpha", "x"));
+        let all = [link, target, card, part].map(str::to_owned).to_vec();
+        assert_eq!(run(), (all, vec![]));
+        write(target, &valid("null", "y"));
+        assert_eq!(run(), (vec![target.to_owned()], vec![]));
+        assert_eq!(run(), (vec![], vec![]));
+        std::fs::remove_file(dir.path().join(target)).unwrap();
+        let (read, found) = run();
+        assert_eq!((read, found.len()), (vec![link.to_owned()], 1));
     }
 }

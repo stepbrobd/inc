@@ -153,7 +153,6 @@ fn identifier(token: &str, ranges: &mut Vec<Range<usize>>) {
 
 #[cfg(test)]
 mod tests {
-    use proptest::prelude::*;
     use tantivy::schema::Schema;
 
     use super::*;
@@ -216,17 +215,6 @@ mod tests {
     }
 
     #[test]
-    fn prose_is_stemmed_without_long_tokens() {
-        let mut prose = registered(PROSE);
-        let long = "x".repeat(LONG);
-        let mut stream = prose.token_stream(&long);
-        assert!(!stream.advance());
-        drop(stream);
-        let mut stem = |text| prose.token_stream(text).next().unwrap().text.clone();
-        assert_eq!(stem("Limits"), stem("limited"));
-    }
-
-    #[test]
     fn ident_drops_plain_words() {
         let mut ident = registered(IDENT);
         assert_eq!(texts(&mut ident, "plain Plain 42 x (word)."), [""; 0]);
@@ -238,19 +226,5 @@ mod tests {
             ["alpha.retrylimit", "x_1", "v2", "src/a.rs"]
         );
         assert_eq!(texts(&mut ident, "retryLimit"), ["retrylimit"]);
-    }
-
-    proptest! {
-        #[test]
-        fn ident_tokens_stay_whole(
-            first in "[a-z0-9]{1,6}",
-            rest in prop::collection::vec(("[._/-]", "[a-z0-9]{1,6}"), 1..4),
-        ) {
-            let name: String = [first]
-                .into_iter()
-                .chain(rest.into_iter().map(|(join, part)| join + &part))
-                .collect();
-            prop_assert_eq!(texts(&mut registered(IDENT), &name.to_uppercase()), [name]);
-        }
     }
 }

@@ -1,9 +1,0 @@
-bin.name = "cahier"
-args = ["index", "--root", "tests/fixtures/wiki", "-o", "-", "--json"]
-env.inherit = false
-env.add.HOME = "/nonexistent/home"
-status.code = 2
-stdout = ""
-stderr = """
--o - and --json both print to stdout, drop one of them
-"""

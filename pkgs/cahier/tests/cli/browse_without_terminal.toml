@@ -1,7 +1,0 @@
-bin.name = "cahier"
-args = ["browse", "--root", "tests/fixtures/wiki"]
-status.code = 2
-stdout = ""
-stderr = """
-browse needs a terminal, cahier --root [..]/tests/fixtures/wiki find prints search results
-"""

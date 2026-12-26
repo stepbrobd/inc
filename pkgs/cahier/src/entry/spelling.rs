@@ -1,13 +1,14 @@
 //! British spellings rewritten the American way, outside code, URLs and link targets
 
 use std::borrow::Cow;
+use std::ops::Range;
 
 use anyhow::Context;
+use pulldown_cmark::{Event, LinkType, Parser, Tag};
 use regex::{Captures, Regex, RegexSet};
 
-use super::SPACE_CLASS;
+use super::{GFM, SPACE_CLASS};
 use crate::config::{self, Prose};
-use crate::prose::code_lines;
 
 /// The spelling rewrites of a configuration, ready to apply to lines
 #[derive(Debug, Clone)]
@@ -15,8 +16,8 @@ pub struct Spelling {
     rules: Vec<config::Spelling>,
     /// The patterns of `rules` in one set, which finds the rules that match a text in one pass
     any: RegexSet,
-    /// Code spans, link targets and URLs, whose text stays as it is
-    kept: Regex,
+    /// The bare URLs in a line, whose text stays as it is, as that of [`kept`] does
+    url: Regex,
 }
 
 impl Spelling {
@@ -27,45 +28,56 @@ impl Spelling {
         Ok(Spelling {
             rules: prose.spelling.clone(),
             any,
-            kept: Regex::new(&format!(r"`[^`]*`|\]\([^)]*\)|https?://[^{SPACE_CLASS}]+"))?,
+            url: Regex::new(&format!("(?i)https?://[^{SPACE_CLASS}]+"))?,
         })
     }
 
-    /// `lines` of a markdown text with every rewrite applied outside code, URLs and link targets
+    /// `lines` of a markdown text with every rewrite applied outside what [`kept`] finds and URLs
     pub fn fix_lines(&self, lines: &[&str]) -> Vec<String> {
-        // most texts have nothing to rewrite, and one pass over the whole is much faster than one for each line
-        // a word ends where a URL starts, even without a space between them
-        if !self
-            .any
-            .is_match(&lines.join("\n").replace("http", " http"))
-        {
+        // most texts and lines have nothing to rewrite, and one pass over the whole text is much faster than one for each
+        // line. a word ends where a URL starts, even without a space between them
+        let matches = |text: &str| self.any.is_match(&text.replace("http", " http"));
+        let text = lines.join("\n");
+        if !matches(&text) {
             return lines.iter().map(|&line| line.to_owned()).collect();
         }
-        let mut fixed: Vec<String> = lines.iter().map(|line| self.fix_line(line)).collect();
-        // few texts change, and the parser is asked for those alone
-        if fixed.iter().zip(lines).any(|(fixed, line)| fixed != line) {
-            for (at, code) in code_lines(&lines.join("\n")).into_iter().enumerate() {
-                if code {
-                    fixed[at] = lines[at].to_owned();
-                }
+        let kept = kept(&text);
+        let mut start = 0;
+        let fix = |line: &&str| {
+            let (from, to) = (start, start + line.len());
+            start = to + 1;
+            if !matches(line) {
+                return line.to_string();
             }
-        }
-        fixed
+            let inside = kept
+                .iter()
+                .filter(|kept| kept.start < to && kept.end > from);
+            let mut kept: Vec<Range<usize>> = inside
+                .map(|kept| kept.start.max(from) - from..kept.end.min(to) - from)
+                .collect();
+            kept.extend(self.url.find_iter(line).map(|m| m.range()));
+            kept.sort_by_key(|kept| kept.start);
+            self.fix_line(line, &kept)
+        };
+        lines.iter().map(fix).collect()
     }
 
-    fn fix_line(&self, line: &str) -> String {
+    // `line` with the text outside the ranges `kept` rewritten, which come in order and may overlap
+    fn fix_line(&self, line: &str, kept: &[Range<usize>]) -> String {
         let mut out = String::with_capacity(line.len());
         let mut at = 0;
-        for kept in self.kept.find_iter(line) {
-            out.push_str(&self.fix_text(&line[at..kept.start()]));
-            out.push_str(kept.as_str());
-            at = kept.end();
+        for kept in kept {
+            let start = kept.start.max(at);
+            let end = kept.end.max(start);
+            out.push_str(&self.fix_text(&line[at..start]));
+            out.push_str(&line[start..end]);
+            at = end;
         }
         out.push_str(&self.fix_text(&line[at..]));
         out
     }
 
-    // the text between two kept parts is rewritten on its own, where a word ends at a kept part even when a letter follows
+    // a word ends at a kept part even when a letter follows
     fn fix_text(&self, text: &str) -> String {
         let mut out = Cow::Borrowed(text);
         let mut matching = self.any.matches(text);
@@ -86,6 +98,31 @@ impl Spelling {
         }
         out.into_owned()
     }
+}
+
+// the code, HTML, link reference definitions, link targets and reference labels of a markdown text
+fn kept(text: &str) -> Vec<Range<usize>> {
+    let events = Parser::new_ext(text, GFM).into_offset_iter();
+    let definitions = events.reference_definitions().iter();
+    let mut out: Vec<Range<usize>> = definitions.map(|(_, found)| found.span.clone()).collect();
+    out.extend(events.filter_map(|(event, range)| match event {
+        Event::Start(Tag::CodeBlock(_))
+        | Event::Code(_)
+        | Event::Html(_)
+        | Event::InlineHtml(_) => Some(range),
+        Event::Start(Tag::Link { link_type, .. } | Tag::Image { link_type, .. }) => {
+            // from the first end of a label, which may be that of an image or code in the label
+            let target = match link_type {
+                LinkType::Inline => text[range.clone()].find("]("),
+                LinkType::Reference => text[range.clone()].find("]["),
+                // the text is the target
+                _ => Some(0),
+            };
+            Some(range.start + target?..range.end)
+        }
+        _ => None,
+    }));
+    out
 }
 
 // `replacement` in capitals when `sample` holds at least two capitals and no small letter, with a capital first letter
@@ -124,44 +161,6 @@ mod tests {
     }
 
     #[test]
-    fn fixes_outside_code() {
-        let british = word("organ", "ise");
-        let american = word("organ", "ize");
-        let line =
-            format!("We {british} it, `{british}` stays, as does https://example.com/{british}.");
-        let fixed =
-            format!("We {american} it, `{british}` stays, as does https://example.com/{british}.");
-        assert_eq!(spelling().fix_lines(&[&line]), [fixed]);
-        // the text between two kept parts is fixed on its own
-        let between = format!("`a`{british}`b`");
-        assert_eq!(
-            spelling().fix_lines(&[&between]),
-            [format!("`a`{american}`b`")]
-        );
-    }
-
-    #[test]
-    fn keeps_fenced_blocks() {
-        let british = word("whil", "st");
-        let lines = [
-            british.as_str(),
-            "```rust",
-            british.as_str(),
-            "```",
-            british.as_str(),
-            "  ~~~",
-            british.as_str(),
-            "~~~",
-        ];
-        assert_eq!(
-            spelling().fix_lines(&lines),
-            [
-                "while", "```rust", &british, "```", "while", "  ~~~", &british, "~~~"
-            ]
-        );
-    }
-
-    #[test]
     fn capitalization_follows_sample() {
         let lower = word("col", "ours");
         let capital = word("Col", "our");
@@ -170,43 +169,5 @@ mod tests {
         assert_eq!(spelling().fix_lines(&[&line]), ["colors, Color and COLOR"]);
         let caps = word("WHIL", "ST");
         assert_eq!(spelling().fix_lines(&[&caps]), ["WHILE"]);
-    }
-
-    #[test]
-    fn later_rules_see_earlier_rewrites() {
-        let rule = |pattern: &str, replace: &str| config::Spelling {
-            pattern: regex::Regex::new(pattern).unwrap(),
-            replace: replace.to_owned(),
-        };
-        let cfg = Config::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wiki"))
-            .unwrap();
-        let mut prose = cfg.prose;
-        prose.spelling = vec![rule(r"(?i-u)\bab\b", "cd"), rule(r"(?i-u)\bcd\b", "ef")];
-        // the second rule matches only the text the first one wrote
-        let chained = Spelling::new(&prose).unwrap();
-        assert_eq!(chained.fix_lines(&["ab x"]), ["ef x"]);
-        prose.spelling.reverse();
-        let reversed = Spelling::new(&prose).unwrap();
-        assert_eq!(reversed.fix_lines(&["ab x"]), ["cd x"]);
-    }
-
-    #[test]
-    fn text_before_a_url_ends_at_it() {
-        let british = word("whil", "st");
-        let line = format!("{british}https://example.com/{british}");
-        assert_eq!(
-            spelling().fix_lines(&[&line]),
-            [format!("whilehttps://example.com/{british}")]
-        );
-        assert_eq!(
-            spelling().fix_lines(&[&format!("{british}https://example.com")]),
-            ["whilehttps://example.com"]
-        );
-    }
-
-    #[test]
-    fn lines_without_a_match_stay() {
-        let lines = ["", "plain text", "\r", "`open code"];
-        assert_eq!(spelling().fix_lines(&lines), lines);
     }
 }

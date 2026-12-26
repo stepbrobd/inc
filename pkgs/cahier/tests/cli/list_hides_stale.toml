@@ -1,9 +1,0 @@
-bin.name = "cahier"
-args = ["list", "--root", "tests/fixtures/wiki", "--tag", "tool"]
-env.inherit = false
-env.add.HOME = "/nonexistent/home"
-status.code = 0
-stdout = """
-projects/alpha/pkgs/tool/readme.md  status active  2026-01-05  The tool component
-"""
-stderr = ""

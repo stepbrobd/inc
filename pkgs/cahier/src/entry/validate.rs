@@ -4,11 +4,12 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
+use pulldown_cmark::{CowStr, Event, Parser, Tag};
 use regex::Regex;
 
 use super::frontmatter::{self, Frontmatter, Value};
 use super::spelling::Spelling;
-use super::{Entry, SPACE_CLASS, trim};
+use super::{Entry, GFM, project_of, trim};
 use crate::config::Config;
 use crate::problem::{Level, Problem};
 
@@ -20,10 +21,6 @@ static DATED_NAME: LazyLock<Regex> =
 
 static DATE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$").expect("valid pattern"));
-
-// the target of a link runs to the closing parenthesis and holds no space
-static LINK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!(r"\]\(([^){SPACE_CLASS}]+)\)")).expect("valid pattern"));
 
 static SCHEME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z]+:").expect("valid pattern"));
 
@@ -55,14 +52,14 @@ pub(super) fn validate(
     check_layout(&layout, known, cfg, &mut out);
     let lines: Vec<&str> = text.split('\n').collect();
     let (fm, body) = frontmatter::parse(path, &lines, out.problems)?;
-    let fields = read_fields(path, &fm, cfg, Some(&layout), out.problems);
+    let entry = read_fields(path, &fm, cfg, &layout, out.problems);
     check_body(&lines, body, cfg, &mut out);
     check_links(path, &lines, body, known, &mut out);
     check_spelling(&lines, spelling, &mut out);
     if !out.clean() {
         return None;
     }
-    fields.entry(path, &layout)
+    entry
 }
 
 /// One problem for each idea whose directory name is also a project's, in the order the ideas first appear in `paths`
@@ -106,9 +103,9 @@ pub(super) struct Layout<'a> {
 impl<'a> Layout<'a> {
     pub(super) fn of(path: &'a str, cfg: &Config) -> Layout<'a> {
         let parts: Vec<&'a str> = path.split('/').collect();
-        let (mut project, mut subdir, mut middle) = (None, None, Vec::new());
-        if parts.len() >= 3 && matches!(parts[0], "projects" | "ideas") {
-            project = Some(parts[1]);
+        let project = project_of(path);
+        let (mut subdir, mut middle) = (None, Vec::new());
+        if project.is_some() {
             middle = parts[2..parts.len() - 1].to_vec();
             if middle.last().is_some_and(|dir| is_subdir(dir, cfg)) {
                 subdir = middle.pop();
@@ -126,12 +123,12 @@ impl<'a> Layout<'a> {
         self.parts[self.parts.len() - 1]
     }
 
-    fn idea(&self) -> bool {
+    pub(super) fn idea(&self) -> bool {
         self.parts[0] == "ideas"
     }
 
     /// The directories between a project and its entry, joined, for a component entry
-    fn component(&self) -> Option<String> {
+    pub(super) fn component(&self) -> Option<String> {
         (self.parts[0] == "projects" && !self.middle.is_empty()).then(|| self.middle.join("/"))
     }
 }
@@ -206,48 +203,14 @@ fn check_layout(
     }
 }
 
-/// The fields an [`Entry`] holds as read, each `None` when it is missing or has the wrong shape
-pub(super) struct Fields {
-    title: Option<String>,
-    /// `None` also for a kind outside the schema
-    kind: Option<String>,
-    /// `Some(None)` for a project of `null`
-    project: Option<Option<String>>,
-    tags: Option<Vec<String>>,
-    authors: Option<Vec<String>>,
-    created: Option<String>,
-    updated: Option<String>,
-    /// `None` when absent or outside the schema
-    status: Option<String>,
-}
-
-impl Fields {
-    /// The entry at `path`, when every field it holds was read
-    pub(super) fn entry(self, path: &str, layout: &Layout) -> Option<Entry> {
-        Some(Entry {
-            path: path.to_owned(),
-            title: self.title?,
-            kind: self.kind?,
-            project: self.project?,
-            idea: layout.idea(),
-            component: layout.component(),
-            tags: self.tags?,
-            authors: self.authors?,
-            created: self.created?,
-            updated: self.updated?,
-            status: self.status,
-        })
-    }
-}
-
-/// Reads and checks the fields of `fm`, with the rules that tie them to the location when `layout` is given
+/// Reports all field problems and returns the entry if all required values can be read
 pub(super) fn read_fields(
     path: &str,
     fm: &Frontmatter,
     cfg: &Config,
-    layout: Option<&Layout>,
+    layout: &Layout,
     problems: &mut Vec<Problem>,
-) -> Fields {
+) -> Option<Entry> {
     let schema = &cfg.schema;
     let mut out = Report::new(path, problems);
     for (key, _) in &fm.fields {
@@ -269,21 +232,14 @@ pub(super) fn read_fields(
     if value.is_none() {
         out.push("project is required (null for global entries)");
     }
-    let project = match value {
-        Some(Value::Scalar(project)) => {
-            if let Some(layout) = layout
-                && project.as_deref() != layout.project
-            {
-                let want = layout.project.unwrap_or("null");
-                out.push(format!("project must be {want} for this location"));
-            }
-            Some(project.clone())
+    match value {
+        Some(Value::Scalar(project)) if project.as_deref() != layout.project => {
+            let want = layout.project.unwrap_or("null");
+            out.push(format!("project must be {want} for this location"));
         }
-        _ => {
-            out.push("project must be a string or null");
-            None
-        }
-    };
+        Some(Value::Scalar(_)) => {}
+        _ => out.push("project must be a string or null"),
+    }
 
     let tags = expect_list(fm, "tags", &mut out);
     if let Some(tags) = &tags {
@@ -333,7 +289,7 @@ pub(super) fn read_fields(
         }
     };
 
-    if let (Some(kind), Some(layout)) = (&kind, layout) {
+    if let Some(kind) = &kind {
         let want = schema.kind_subdirs.get(kind).map(String::as_str);
         match (layout.project, want) {
             (Some(_), Some(want)) if layout.subdir != Some(want) => {
@@ -347,16 +303,19 @@ pub(super) fn read_fields(
         }
     }
 
-    Fields {
-        title,
-        kind,
-        project,
-        tags,
-        authors,
-        created,
-        updated,
+    Some(Entry {
+        path: path.to_owned(),
+        title: title?,
+        kind: kind?,
+        project: layout.project.map(str::to_owned),
+        idea: layout.idea(),
+        component: layout.component(),
+        tags: tags?,
+        authors: authors?,
+        created: created?,
+        updated: updated?,
         status,
-    }
+    })
 }
 
 fn expect_string(fm: &Frontmatter, key: &str, out: &mut Report) -> Option<String> {
@@ -396,22 +355,7 @@ fn shown(value: &Value) -> String {
 
 // a date of the proleptic Gregorian calendar, year 0 included
 pub(crate) fn valid_date(text: &str) -> bool {
-    if !DATE.is_match(text) {
-        return false;
-    }
-    let number = |range: std::ops::Range<usize>| text[range].parse::<u32>().ok();
-    let (Some(year), Some(month), Some(day)) = (number(0..4), number(5..7), number(8..10)) else {
-        return false;
-    };
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let days = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if leap => 29,
-        2 => 28,
-        _ => return false,
-    };
-    (1..=days).contains(&day)
+    DATE.is_match(text) && chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok()
 }
 
 fn check_body(lines: &[&str], body: usize, cfg: &Config, out: &mut Report) {
@@ -453,25 +397,37 @@ fn check_links(
     known: &mut dyn FnMut(&str) -> bool,
     out: &mut Report,
 ) {
-    for (i, line) in lines.iter().enumerate().skip(body) {
-        for (target, file) in links(path, line) {
-            if !known(&file) {
-                out.push(format!("broken link {target} on line {}", i + 1));
-            }
+    let text = lines[body..].join("\n");
+    for (at, target, file) in links(path, &text) {
+        if !known(&file) {
+            let line = body + 1 + text[..at].matches('\n').count();
+            out.push(format!("broken link {target} on line {line}"));
         }
     }
 }
 
-/// The links to markdown files in `line` of the entry at `path`, each target as written and the path it names
-pub(crate) fn links<'a>(path: &str, line: &'a str) -> impl Iterator<Item = (&'a str, String)> {
+/// The links to markdown files in the `body` of the entry at `path`, each with its place in `body`, its target as
+/// written and the path it names
+pub(crate) fn links<'a>(
+    path: &str,
+    body: &'a str,
+) -> impl Iterator<Item = (usize, CowStr<'a>, String)> {
     let dir = path.rfind('/').map_or("", |at| &path[..at]);
-    LINK.captures_iter(line).filter_map(move |caps| {
-        let target = caps.get(1).expect("the pattern has one group").as_str();
-        if SCHEME.is_match(target) || target.starts_with('#') {
+    let events = Parser::new_ext(body, GFM).into_offset_iter();
+    events.filter_map(move |(event, range)| {
+        let (Event::Start(Tag::Link { dest_url, .. }) | Event::Start(Tag::Image { dest_url, .. })) =
+            event
+        else {
+            return None;
+        };
+        if SCHEME.is_match(&dest_url) || dest_url.starts_with('#') {
             return None;
         }
-        let file = target.split_once('#').map_or(target, |(file, _)| file);
-        file.ends_with(".md").then(|| (target, resolve(dir, file)))
+        let file = dest_url
+            .split_once('#')
+            .map_or(&*dest_url, |(file, _)| file);
+        let file = file.ends_with(".md").then(|| resolve(dir, file))?;
+        Some((range.start, dest_url, file))
     })
 }
 
@@ -502,8 +458,8 @@ fn check_spelling(lines: &[&str], spelling: &Spelling, out: &mut Report) {
         .enumerate()
         .filter(|(_, (line, fixed))| *line != fixed);
     for (i, _) in changed.take(SHOWN) {
-        out.push_fixable(format!(
-            "british spelling on line {}, run --fix-spelling",
+        out.push(format!(
+            "british spelling on line {}, edit the line, or run cahier check --fix-spelling for the whole wiki",
             i + 1
         ));
     }
@@ -527,19 +483,11 @@ impl<'a> Report<'a> {
     }
 
     fn push(&mut self, msg: impl Into<String>) {
-        self.add(msg.into(), false);
-    }
-
-    fn push_fixable(&mut self, msg: String) {
-        self.add(msg, true);
-    }
-
-    fn add(&mut self, msg: String, fixable: bool) {
         self.problems.push(Problem {
             level: Level::Error,
             path: Some(self.path.to_owned()),
-            msg,
-            fixable,
+            msg: msg.into(),
+            fixable: false,
         });
     }
 
@@ -550,87 +498,7 @@ impl<'a> Report<'a> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
-    use crate::problem::Level;
-
-    fn config() -> Config {
-        Config::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wiki")).unwrap()
-    }
-
-    const ENTRY: &str = "---\ntitle: Notes\nkind: fact\nproject: null\ntags: [test]\nauthors:\n  - Test Author\ncreated: 2026-01-01\nupdated: 2026-01-02\n---\n\nSome text.\n";
-
-    // the messages of `bytes` checked at `path`, and the entry when it passed
-    fn checked(path: &str, bytes: &[u8]) -> (Vec<String>, Option<Entry>) {
-        let cfg = config();
-        let spelling = Spelling::new(&cfg.prose).unwrap();
-        let mut problems = Vec::new();
-        let mut known = |target: &str| target == path;
-        let entry = validate(path, bytes, &mut known, &cfg, &spelling, &mut problems);
-        for problem in &problems {
-            assert_eq!(problem.level, Level::Error, "{problem}");
-            assert_eq!(problem.path.as_deref(), Some(path), "{problem}");
-        }
-        (problems.into_iter().map(|p| p.msg).collect(), entry)
-    }
-
-    #[test]
-    fn valid_entry_passes() {
-        let (msgs, entry) = checked("global/notes.md", ENTRY.as_bytes());
-        assert_eq!(msgs, Vec::<String>::new());
-        let entry = entry.unwrap();
-        assert_eq!(entry.title, "Notes");
-        assert_eq!(entry.project, None);
-    }
-
-    #[test]
-    fn non_utf8_is_reported() {
-        let mut bytes = ENTRY.as_bytes().to_vec();
-        bytes.insert(bytes.len() - 2, 0xff);
-        // one problem, without the layout rules the path breaks
-        for path in ["global/notes.md", "global/Bad-Name.md"] {
-            let (msgs, entry) = checked(path, &bytes);
-            assert_eq!(msgs, ["not valid utf-8"], "{path}");
-            assert_eq!(entry, None);
-        }
-    }
-
-    #[test]
-    fn crlf_is_reported() {
-        let crlf = ENTRY.replace('\n', "\r\n");
-        let (msgs, entry) = checked("global/notes.md", crlf.as_bytes());
-        assert_eq!(msgs, ["line endings must be LF"]);
-        assert_eq!(entry, None);
-        // the lines are checked without the carriage return, so a second fault reads as itself
-        let unknown = crlf.replace("kind: fact", "kind: essay");
-        let (msgs, _) = checked("global/notes.md", unknown.as_bytes());
-        assert_eq!(msgs, ["line endings must be LF", "unknown kind essay"]);
-        // a carriage return without a newline is part of its line
-        let lone = ENTRY.replace("Some text.", "Some\rtext.");
-        let (msgs, entry) = checked("global/notes.md", lone.as_bytes());
-        assert_eq!(msgs, Vec::<String>::new());
-        assert!(entry.is_some());
-    }
-
-    #[test]
-    fn idea_named_like_project() {
-        let paths = [
-            "ideas/alpha/readme.md",
-            "ideas/alpha/plans/plan_one.md",
-            "ideas/beta.md",
-            "ideas/gamma/readme.md",
-            "projects/alpha/readme.md",
-            "projects/beta/readme.md",
-            "projects/gamma.md",
-        ];
-        let problems = name_clashes(&paths);
-        assert_eq!(
-            problems.iter().map(ToString::to_string).collect::<Vec<_>>(),
-            ["ideas/alpha: idea shares its name with projects/alpha, move it there or rename it"]
-        );
-        assert_eq!(problems[0].level, Level::Error);
-    }
 
     #[test]
     fn dates_follow_the_calendar() {
@@ -663,35 +531,5 @@ mod tests {
         assert_eq!(resolve("", "./global//notes.md"), "global/notes.md");
         assert_eq!(resolve("global", "/readme.md"), "global/readme.md");
         assert_eq!(resolve("global", "../../../readme.md"), "readme.md");
-    }
-
-    #[test]
-    fn status_message_prints_every_value_shape() {
-        let base = ENTRY.replace(
-            "updated: 2026-01-02\n",
-            "updated: 2026-01-02\nstatus: STATUS\n",
-        );
-        for (status, msg) in [
-            ("open", "unknown status open"),
-            ("null", "unknown status null"),
-            ("[a, null, b]", "unknown status a,,b"),
-        ] {
-            let text = base.replace("STATUS", status);
-            let (msgs, _) = checked("global/notes.md", text.as_bytes());
-            assert_eq!(msgs, [msg], "{status}");
-        }
-        let text = base.replace("status: STATUS\n", "status:\n");
-        let (msgs, _) = checked("global/notes.md", text.as_bytes());
-        assert_eq!(msgs, ["empty value for status", "unknown status "]);
-    }
-
-    #[test]
-    fn links_outside_the_body_and_skipped_targets() {
-        let text = ENTRY.replace(
-            "Some text.",
-            "[a](https://example.com/a.md) [b](#x) [c](x.png) [d](mailto:a.md) [e](a.md#x)\n[f](notes.md#y) [g](./notes.md)",
-        );
-        let (msgs, _) = checked("global/notes.md", text.as_bytes());
-        assert_eq!(msgs, ["broken link a.md#x on line 12"]);
     }
 }

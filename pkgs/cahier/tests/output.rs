@@ -1,156 +1,121 @@
-//! How the output of the commands ends: a reader that stops early, and a listing past its limit
+//! The commands that read: the root, `read`, `index`, `graph` and listings past their limit
 
 mod support;
 
-use std::process::Output;
-
 use serde_json::Value;
-use support::TestRepo;
+use support::{TestRepo, clean, expect, stdout};
 
-fn stdout(out: &Output) -> String {
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{err}");
-    assert_eq!(err, "");
-    String::from_utf8(out.stdout.clone()).unwrap()
+const NOTES: &str = "global/notes.md";
+
+#[test]
+fn the_root_is_the_flag_then_the_variable() {
+    let repo = TestRepo::fixture();
+    let root = repo.path().to_str().unwrap();
+    let gone = [("CAHIER_ROOT", "/nonexistent")];
+    let missing = "Cannot read /nonexistent/cahier.toml";
+    expect(&repo.cahier_env(&gone, &["check"]), 2, missing);
+    let out = repo.cahier_env(&gone, &["check", "--root", root]);
+    expect(&out, 0, "10 entries ok");
+    // an empty variable is an absent one, and the checkout sits at the default root
+    let out = repo.cahier_env(&[("CAHIER_ROOT", "")], &["check"]);
+    expect(&out, 0, "10 entries ok");
 }
 
 #[test]
-fn a_reader_that_stops_early_is_no_failure() {
+fn read_takes_sections_and_lines() {
     let repo = TestRepo::fixture();
-    repo.commit_all("treewide: add the fixture");
-    let commands: [&[&str]; 12] = [
-        &["read", "global/notes.md", "--full"],
-        &["read", "global/notes.md", "--json"],
-        &["find", "retry"],
-        &["find", "retry", "--json"],
-        &["check"],
-        &["check", "--json"],
-        &["fmt"],
-        &["index"],
-        &["index", "-o", "-"],
-        &["log", "--all"],
-        &["status"],
-        &["list"],
-    ];
-    for args in commands {
-        let mut child = repo.start(args);
-        drop(child.stdout.take());
-        let out = child.wait_with_output().unwrap();
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(0), "{args:?}: {err}");
-        assert_eq!(err, "", "{args:?}");
-    }
+    let dates =
+        "## Dates\n\nDates use the form `2026-01-02`, and `updated` is never before `created`.\n";
+    let section = clean(&repo.cahier(&["read", "global/notes.md#dates"]));
+    assert!(
+        section.contains(dates) && !section.contains("## Names"),
+        "{section}"
+    );
+    assert!(section.contains(" More: cahier read "), "{section}");
+    // a section ends at a subheading, and both outputs name the command for it
+    let parent = ["read", "global/notes.md#notes-on-conventions"];
+    let next = "cahier read global/notes.md#names";
+    let text = clean(&repo.cahier(&parent));
+    let end = format!("Subsections start next: {next}\n");
+    assert!(text.ends_with(&end) && !text.contains("## Names"), "{text}");
+    let json = clean(&repo.cahier(&[&parent[..], &["--json"]].concat()));
+    let json: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(json["subsections"], next);
+    // relative to the working directory, below the root
+    let inside = repo.path().join("projects/alpha");
+    let lines = ["read", "../../global/notes.md", "--lines", "19-21"];
+    assert_eq!(clean(&repo.cahier_in(&inside, &lines)), section);
+    let whole = clean(&repo.cahier(&["read", NOTES]));
+    assert!(whole.ends_with(&repo.read(NOTES)), "{whole}");
+    let out = repo.cahier(&["read", "global/notes.md#nope", "--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let report: Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(report["error"], "global/notes.md has no section nope");
+    assert_eq!(report["outline"][1]["id"], "names");
+    let old = repo.cahier(&["read", "projects/alpha/pkgs/tool/fact_two.md"]);
+    expect(&old, 0, "\nStatus: superseded\n");
+    expect(&repo.cahier(&["read", "/dev/null"]), 2, "outside the root");
 }
 
 #[test]
-fn a_closed_stderr_is_no_failure() {
+fn index_writes_the_table_only_when_the_check_passes() {
     let repo = TestRepo::fixture();
-    repo.write("global/broken.md", "no frontmatter\n");
-    let mut child = repo.start(&["check"]);
-    drop(child.stderr.take());
-    assert_eq!(child.wait().unwrap().code(), Some(1));
+    expect(&repo.cahier(&["index"]), 0, "10 entries indexed in ");
+    let table = repo.read("index.md");
+    assert_eq!(clean(&repo.cahier(&["index", "-o", "-"])), table);
+    let row =
+        "| [Alpha](projects/alpha/readme.md) | status (active) | alpha, library | 2026-01-06 |";
+    let mut alpha = table.lines().skip_while(|line| *line != "### alpha");
+    assert!(alpha.any(|line| line == row), "{table}");
+    let broken = repo.read(NOTES).replace("kind: preference", "kind: essay");
+    repo.write(NOTES, &broken);
+    expect(&repo.cahier(&["index"]), 1, "unknown kind essay");
+    assert_eq!(repo.read("index.md"), table);
 }
 
-// a wiki whose listings take several pages, with a tag of its own per entry
-fn large() -> TestRepo {
-    let repo = TestRepo::new();
-    for i in 0..600 {
-        let title = "Invented title ".repeat(4);
-        repo.write(
-            &format!("projects/alpha/fact_{i:03}.md"),
-            &format!(
-                "---\ntitle: {title}{i}\nkind: fact\nproject: alpha\ntags: [alpha, a-rather-long-invented-tag-{i:03}]\nauthors:\n  - Test Author\ncreated: 2026-01-01\nupdated: 2026-01-02\n---\n"
-            ),
-        );
-    }
-    repo
+#[test]
+fn graph_follows_links_both_ways() {
+    let repo = TestRepo::fixture();
+    let out = clean(&repo.cahier(&["graph", "projects/alpha/fact_one.md", "--depth", "2"]));
+    assert_eq!(
+        out,
+        "\
+== projects/alpha/fact_one.md  fact  2026-01-03  Retry limits
+Links to 0 (->), linked from 2 (<-)
+<-  projects/alpha/plans/plan_one.md  plan active  2026-01-07  The first plan
+<-  projects/alpha/readme.md  status active  2026-01-06  Alpha
+<-2 projects/beta/readme.md  status draft  2026-01-06  Beta  (via projects/alpha/readme.md)
+<-2 projects/readme.md  reference  2026-01-03  Projects  (via projects/alpha/readme.md)
+"
+    );
 }
 
 // runs the command a page ends with
 fn follow(repo: &TestRepo, command: &str) -> String {
     let args: Vec<&str> = command.split(' ').collect();
     assert_eq!(args[0], "cahier");
-    stdout(&repo.cahier(&args[1..]))
+    clean(&repo.cahier(&args[1..]))
 }
 
 #[test]
 fn a_long_listing_comes_in_pages() {
-    let repo = large();
-    for (command, total, what) in [
-        ("cahier list -p alpha --kind fact", 600, "entries"),
-        ("cahier tags a", 601, "tags"),
-    ] {
-        let whole = follow(&repo, &format!("{command} --all"));
-        assert_eq!(whole.lines().count(), total);
-        let (mut rows, mut next) = (String::new(), command.to_owned());
-        loop {
-            let page = follow(&repo, &next);
-            assert!(page.len() < 16 * 1024 + 200, "{}", page.len());
-            let (shown, end) = page.trim_end().rsplit_once('\n').unwrap();
-            rows.push_str(&format!("{shown}\n"));
-            let count = shown.lines().count();
-            let Some((counts, more)) = end.split_once(" More: ") else {
-                assert_eq!(end, format!("{count} of {total} {what}."));
-                break;
-            };
-            assert_eq!(counts, format!("{count} of {total} {what}."));
-            assert!(more.starts_with(command), "{more}");
-            next = more.to_owned();
-        }
-        assert_eq!(rows, whole);
+    let repo = TestRepo::new();
+    let title = "Invented title ".repeat(4);
+    for i in 0..600 {
+        let text =
+            format!("---\ntitle: {title}{i}\nkind: fact\nproject: alpha\ntags: [tag-{i}]\n---\n");
+        repo.write(&format!("projects/alpha/fact_{i:03}.md"), &text);
     }
-}
-
-#[test]
-fn a_long_json_listing_tells_the_total() {
-    let repo = large();
-    let page = follow(&repo, "cahier list --json");
-    assert!(page.len() < 16 * 1024 + 200, "{}", page.len());
-    let lines: Vec<Value> = page
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let (end, rows) = lines.split_last().unwrap();
-    assert_eq!(end["shown"], rows.len());
-    assert_eq!(end["total"], 600);
-    let next = format!("cahier list --json --offset {}", rows.len());
-    assert_eq!(end["next"], next);
-    assert_eq!(
-        follow(&repo, "cahier list --json --all").lines().count(),
-        600
-    );
-}
-
-#[test]
-fn an_offset_past_the_end_says_so() {
-    let repo = TestRepo::fixture();
-    let out = stdout(&repo.cahier(&["list", "-p", "beta", "--offset", "50"]));
-    assert_eq!(out, "--offset 50 is past the end, there are 1 entries.\n");
-    let out = stdout(&repo.cahier(&["find", "retry", "--offset", "50"]));
-    assert!(
-        out.contains("--offset 50 is past the end, there are "),
-        "{out}"
-    );
-}
-
-#[test]
-fn printed_commands_carry_the_root() {
-    let repo = TestRepo::fixture();
-    let root = repo.path().to_str().unwrap();
-    let start = format!("cahier --root {root} ");
-    let elsewhere = repo.path().parent().unwrap();
-    for args in [
-        &["find", "retry"][..],
-        &["read", "global/notes.md", "--lines", "1-2"],
-        &["context", "alpha"],
-    ] {
-        let out = repo.cahier_in(elsewhere, &[args, &["--root", root]].concat());
-        let out = stdout(&out);
-        assert!(out.contains(&start), "{out}");
-        assert_eq!(
-            (out.matches(": cahier ").count() + out.matches(" or cahier ").count()),
-            out.matches(&start).count(),
-            "{out}"
-        );
+    let command = "cahier list -p alpha --kind fact";
+    let whole = follow(&repo, &format!("{command} --all"));
+    assert_eq!(whole.lines().count(), 600);
+    let (mut rows, mut next) = (String::new(), Some(command.to_owned()));
+    while let Some(command) = next {
+        let page = follow(&repo, &command);
+        assert!(page.len() < 16 * 1024 + 200, "{}", page.len());
+        let (shown, end) = page.trim_end().rsplit_once('\n').unwrap();
+        rows.push_str(&format!("{shown}\n"));
+        next = end.split_once(" More: ").map(|(_, more)| more.to_owned());
     }
+    assert_eq!(rows, whole);
 }

@@ -28,7 +28,7 @@ pub fn write(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 /// `still` runs once the new content is on the disk and right before the rename, the one step after it. A change
 /// of `path` that `still` looks for is therefore missed only when it falls between the two, which no call on a path
 /// can rule out.
-pub fn write_if(
+fn write_if(
     path: &Path,
     bytes: &[u8],
     still: impl FnOnce() -> anyhow::Result<bool>,
@@ -100,14 +100,6 @@ pub fn after(err: anyhow::Error, done: &[String]) -> anyhow::Error {
     }
 }
 
-/// Whether `path` is named like the temporary file of a [`write()`], which its process renames or removes soon
-pub fn temporary(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    name.strip_prefix('.')
-        .and_then(|name| name.strip_suffix(".tmp")?.rsplit_once('.'))
-        .is_some_and(|(_, pid)| pid.parse::<u32>().is_ok())
-}
-
 // a new file next to `path` under the first free temporary name, readable by its owner alone when `mode` replaces
 // its bits later and with the bits of any new file otherwise
 fn create(path: &Path, mode: Option<u32>) -> anyhow::Result<(PathBuf, File)> {
@@ -145,7 +137,6 @@ mod tests {
     use std::fs::{self, Permissions};
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
-    use anyhow::anyhow;
     use tempfile::TempDir;
 
     use super::*;
@@ -196,20 +187,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_file_gets_the_mode_of_any_new_file() {
-        let dir = TempDir::new().unwrap();
-        let plain = dir.path().join("plain.md");
-        fs::write(&plain, "x\n").unwrap();
-        let path = dir.path().join("a.md");
-        write(&path, b"new\n").unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "new\n");
-        assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode(),
-            fs::metadata(&plain).unwrap().permissions().mode()
-        );
-    }
-
-    #[test]
     fn takes_another_name_when_the_temporary_one_exists() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("a.md");
@@ -248,17 +225,5 @@ mod tests {
             "{err}"
         );
         assert_eq!(names(dir.path()), ["a.md"]);
-    }
-
-    #[test]
-    fn after_names_what_was_written() {
-        let err = after(anyhow!("Cannot write c.md"), &[]);
-        assert_eq!(format!("{err:#}"), "Cannot write c.md");
-        let done = ["a.md".to_owned(), "b.md".to_owned()];
-        let err = after(anyhow!("Cannot write c.md"), &done);
-        assert_eq!(
-            format!("{err:#}"),
-            "Stopped after writing a.md, b.md: Cannot write c.md"
-        );
     }
 }

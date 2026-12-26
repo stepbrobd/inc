@@ -2,23 +2,23 @@
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use anyhow::Context;
 use serde::Serialize;
 use serde_json::json;
 
-use super::emit;
-use super::list::{Row, has_dir, past_the_end, print_page};
+use super::list::Row;
 use super::read::entry_path;
-use crate::cli::{GraphArgs, PageArgs, cahier, quote};
+use super::{emit, print_page};
+use crate::cli::GraphArgs;
 use crate::config::Config;
-use crate::exit::Exit;
+use crate::entry::filter::{Filter, Names};
+use crate::exit::{Exit, Usage};
 use crate::graph::{Graph, Step, walk};
+use crate::shell::command;
 use crate::snapshot::Snapshot;
 
-// rows of each part of the summary
+// rows of each part of the summary unless all are asked for
 const ROWS: usize = 15;
 
 /// One entry in the JSON output
@@ -101,38 +101,30 @@ impl<'a> Part<'a> {
 /// as those of `list` do.
 pub fn run(root: &Path, cfg: &Config, json: bool, args: &GraphArgs) -> anyhow::Result<Exit> {
     let snapshot = Snapshot::from_worktree(root, cfg)?;
-    let project = args.project.as_deref();
-    if let Some(name) = project
-        && (name.contains('/') || !has_dir(&snapshot, name))
-    {
-        eprintln!("No project or idea named {name}");
-        return Ok(Exit::Usage);
-    }
-    let canonical = fs::canonicalize(root)
-        .with_context(|| format!("Cannot resolve the root {}", root.display()))?;
-    let named = |path: &PathBuf| entry_path(&canonical, &snapshot, &path.to_string_lossy());
-    let path = match args.path.as_ref().map(named).transpose() {
-        Ok(path) => path,
-        Err(msg) => {
-            eprintln!("{msg}");
-            return Ok(Exit::Usage);
-        }
-    };
     let graph = Graph::read(&snapshot, cfg)?;
+    let filter = Filter {
+        project: args.project.clone(),
+        ..Filter::default()
+    };
+    filter.check(&cfg.schema, &Names::of(&graph.entries))?;
+    let project = args.project.as_deref();
+    let named = args.path.as_ref();
+    let path = named
+        .map(|path| entry_path(root, &snapshot, path))
+        .transpose()?;
     let start = path.as_deref().and_then(|path| graph.find(path));
     let inside = |i: usize| project.is_none() || graph.entries[i].project.as_deref() == project;
 
-    let mut command = format!("{} graph", cahier());
+    let depth = args.depth.to_string();
+    let mut command = vec!["graph"];
     let (mut to, mut from) = (Vec::new(), Vec::new());
     let part = if let (Some(start), Some(path)) = (start, &path) {
-        command.push_str(&format!(" {} --depth {}", quote(path), args.depth));
+        command.extend([path, "--depth", &depth]);
         to = walk(&graph.to, start, args.depth.into());
         from = walk(&graph.from, start, args.depth.into());
         Part::around(&graph, start, to.iter().chain(&from))
     } else {
-        if let Some(name) = project {
-            command.push_str(&format!(" -p {}", quote(name)));
-        }
+        command.extend(filter.args());
         let ends = |i: usize| graph.to[i].iter().chain(&graph.from[i]);
         Part::of(
             &graph,
@@ -156,8 +148,11 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &GraphArgs) -> anyhow::R
             .flat_map(|(arrow, steps)| rows(&graph, arrow, steps))
             .collect();
         print_page(&rows, "entries", &args.page, json, &command)?;
+    } else if args.page.offset > 0 {
+        let msg = "--offset needs PATH or --json, the summary takes --all".to_owned();
+        return Err(Usage(msg).into());
     } else {
-        emit(&summary(&part, inside, &args.page, &command))?;
+        emit(&summary(&part, inside, args.page.all, &command))?;
     }
     Ok(Exit::Ok)
 }
@@ -195,7 +190,7 @@ fn rows(graph: &Graph, arrow: &str, steps: &[Step]) -> Vec<String> {
 }
 
 // the most linked entries, the links between projects and the entries without a link to them, a few rows of each
-fn summary(part: &Part, inside: impl Fn(usize) -> bool, page: &PageArgs, command: &str) -> String {
+fn summary(part: &Part, inside: impl Fn(usize) -> bool, all: bool, args: &[&str]) -> String {
     let graph = part.graph;
     let own = || part.nodes.iter().copied().filter(|&i| inside(i));
     let count = |i: usize| graph.from[i].len();
@@ -229,8 +224,6 @@ fn summary(part: &Part, inside: impl Fn(usize) -> bool, page: &PageArgs, command
         ("Links between projects", between.collect()),
         ("Nothing links to, stale ones left out", alone.collect()),
     ];
-    let longest = parts.iter().map(|(_, rows)| rows.len()).max().unwrap_or(0);
-    let shown = if page.all { longest } else { ROWS };
     let others = match part.nodes.len() - own().count() {
         0 => String::new(),
         n => format!(" and {n} linked with them"),
@@ -240,18 +233,16 @@ fn summary(part: &Part, inside: impl Fn(usize) -> bool, page: &PageArgs, command
         own().count(),
         part.edges.len()
     );
-    if page.offset > 0 && page.offset >= longest {
-        return past_the_end(page.offset, longest, "rows");
-    }
+    let shown = if all { usize::MAX } else { ROWS };
     for (what, rows) in &parts {
         out.push_str(&format!("\n{what} ({}):\n", rows.len()));
-        for row in rows.iter().skip(page.offset).take(shown) {
+        for row in rows.iter().take(shown) {
             out.push_str(&format!("{row}\n"));
         }
     }
-    let next = page.offset.saturating_add(shown);
-    if next < longest {
-        out.push_str(&format!("\nMore: {command} --offset {next}\n"));
+    if parts.iter().any(|(_, rows)| rows.len() > shown) {
+        let more = command(&[args, &["--all"]].concat());
+        out.push_str(&format!("\nMore: {more}\n"));
     }
     out
 }

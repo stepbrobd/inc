@@ -1,16 +1,20 @@
 //! The checks that commits have to pass before a push, and the push
 
 use std::collections::BTreeSet;
+use std::fs;
+use std::path::{self, PathBuf};
 
-use anyhow::anyhow;
+use anyhow::{Context, anyhow};
 
 use super::state::{BlockReason, Status};
 use super::{Outcome, Progress, Step, Stop, Sync, secrets, short, stamp};
-use crate::cli::cahier;
+use crate::atomic;
+use crate::config::{self, Config};
 use crate::entry;
 use crate::git::{Run, failure, rev};
 use crate::history::{Depth, check_range};
 use crate::problem::Level;
+use crate::shell::cahier;
 use crate::snapshot::Snapshot;
 
 impl Sync<'_> {
@@ -23,13 +27,16 @@ impl Sync<'_> {
         progress: &mut Progress,
     ) -> anyhow::Result<Step> {
         // first, since the errors of the check quote the entries
-        secrets::scan(self.git, self.root, theirs, ours)?;
-        self.check_commits(theirs, ours)?;
+        let rules = self.rules(ours)?;
+        secrets::scan(self.git, &rules, theirs, ours)?;
+        let cfg = &Config::load(&rules)?;
+        self.check_commits(theirs, ours, cfg)?;
         let tree = rev(self.git, &format!("{ours}^{{tree}}"))?;
-        if tree.is_none() || tree != self.opts.checked {
-            self.check_tree(ours)?;
+        // the commit may have been checked under an edit of the configuration that is gone by now
+        if tree.is_none() || tree != self.opts.checked || cfg.text != self.cfg.text {
+            self.check_tree(ours, cfg)?;
         }
-        let (pushed, refused) = self.send(&self.cfg.sync.remote, ours)?;
+        let (pushed, refused) = self.send(&self.cfg.sync.remote, ours, Some(theirs))?;
         status.last_push = Some(stamp(&pushed));
         match pushed {
             Err(err) if refused => return Ok(Step::Refused(err)),
@@ -45,17 +52,53 @@ impl Sync<'_> {
         }))
     }
 
+    // a directory with the scan rules and the configuration of `ours`, which no edit reaches, once the worktree has both
+    // as they are there
+    fn rules(&self, ours: &str) -> anyhow::Result<PathBuf> {
+        let dir = path::absolute(self.git.common_dir()?.join("cahier/rules"))?;
+        fs::create_dir_all(&dir).with_context(|| format!("Cannot create {}", dir.display()))?;
+        let mut objects = self.git.objects()?;
+        for name in [secrets::CONFIG, config::FILE] {
+            let blob = objects.read(&format!("{ours}:{name}"))?;
+            let bytes = blob.map(|(_, bytes)| bytes);
+            // a file that cannot be read is another one too
+            if fs::read(self.root.join(name)).ok() != bytes {
+                let detail = format!(
+                    "{name} in the worktree is not the one of {}, whose rules the push has to pass. Commit or restore it if the edit is yours, a later sync pushes",
+                    short(ours)
+                );
+                return Err(Stop::blocked(
+                    BlockReason::Dirty,
+                    detail,
+                    vec![name.to_owned()],
+                ));
+            }
+            let Some(bytes) = bytes else {
+                let detail = format!("{name} is missing, and nothing is pushed without it");
+                return Err(Stop::blocked(BlockReason::Secrets, detail, Vec::new()));
+            };
+            atomic::write(&dir.join(name), &bytes)?;
+        }
+        Ok(dir)
+    }
+
     // pushes `tip` to the branch at `remote`, and tells beside an error whether the branch was refused
+    //
+    // with `held`, which `tip` contains, only while the branch is still there, since a plain push brings back what was
+    // taken off the remote after the fetch
     pub(super) fn send(
         &self,
         remote: &str,
         tip: &str,
+        held: Option<&str>,
     ) -> anyhow::Result<(anyhow::Result<()>, bool)> {
+        let lease = held.map(|held| format!("--force-with-lease={}:{held}", self.refs.local));
         let refspec = format!("{tip}:{}", self.refs.local);
         // the hint of git names commands that are not for here, and a tag would leave without a scan
         let args = [
             &["-c", "advice.pushUpdateRejected=false"][..],
             &["push", "--quiet", "--porcelain", "--no-follow-tags"],
+            &lease.as_deref().into_iter().collect::<Vec<_>>(),
             &[remote, &refspec],
         ]
         .concat();
@@ -75,10 +118,10 @@ impl Sync<'_> {
     }
 
     // stops when a commit of `theirs..ours` has an error, since what is pushed is not rewritten
-    fn check_commits(&self, theirs: &str, ours: &str) -> anyhow::Result<()> {
+    fn check_commits(&self, theirs: &str, ours: &str, cfg: &Config) -> anyhow::Result<()> {
         // a scope can name too much once the remote has a part of the change, which no session can repair on top
         let range = format!("{theirs}..{ours}");
-        let commits = check_range(self.git, &range, Depth::Commit, self.cfg)?;
+        let commits = check_range(self.git, &range, Depth::Commit, cfg)?;
         let errors: Vec<String> = commits
             .iter()
             .filter_map(|commit| {
@@ -103,9 +146,9 @@ impl Sync<'_> {
         Err(Stop::blocked(BlockReason::BadCommit, detail, Vec::new()))
     }
 
-    fn check_tree(&self, commit: &str) -> anyhow::Result<()> {
-        let snapshot = Snapshot::from_tree(self.git, commit, self.cfg)?;
-        let mut errors = entry::check(&snapshot, self.cfg)?.problems;
+    fn check_tree(&self, commit: &str, cfg: &Config) -> anyhow::Result<()> {
+        let snapshot = Snapshot::from_tree(self.git, commit, cfg)?;
+        let mut errors = entry::check(&snapshot, cfg)?.problems;
         errors.retain(|problem| problem.level == Level::Error);
         let Some(first) = errors.first() else {
             return Ok(());

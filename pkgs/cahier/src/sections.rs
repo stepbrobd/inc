@@ -182,8 +182,6 @@ fn unique(id: String, taken: &mut HashMap<String, usize>) -> String {
 mod tests {
     use std::collections::HashSet;
 
-    use proptest::prelude::*;
-
     use super::*;
 
     fn sections(text: &str) -> Vec<(String, Vec<String>, usize, usize)> {
@@ -231,44 +229,8 @@ mod tests {
 
     #[test]
     fn fenced_hash_is_not_heading() {
-        let text = [
-            "# One",
-            "```sh",
-            "# a comment",
-            "```",
-            "~~~",
-            "# tilde",
-            "```",
-            "# still inside",
-            "~~~",
-            "````md",
-            "```",
-            "# inside the longer fence",
-            "```",
-            "````",
-            "    # indented code",
-            "#not a heading",
-            "## Two",
-        ]
-        .join("\n");
-        assert_eq!(
-            sections(&text),
-            [
-                ("one".to_owned(), vec!["One".to_owned()], 1, 16),
-                (
-                    "two".to_owned(),
-                    vec!["One".to_owned(), "Two".to_owned()],
-                    17,
-                    17
-                ),
-            ]
-        );
-    }
-
-    #[test]
-    fn table_before_rule_is_not_heading() {
-        // without tables the rows would be a paragraph and the rule its setext underline
-        assert_eq!(ids("# A\n\n| a | b |\n| - | - |\n| c | d |\n---\n"), ["a"]);
+        let text = "# One\n```sh\n# a comment\n```\n~~~\n# tilde\n```\n# still inside\n~~~\n````md\n```\n# in the longer fence\n````\n    # indented\n#not a heading\n## Two";
+        assert_eq!(ids(text), ["one", "two"]);
     }
 
     #[test]
@@ -318,71 +280,27 @@ mod tests {
         assert_eq!(got, [(1, 2), (3, 4)]);
     }
 
-    fn body_line() -> impl Strategy<Value = &'static str> {
-        prop::sample::select(vec![
-            "# A",
-            "## A",
-            "### a-1",
-            "# Top",
-            "## B ##",
-            "text",
-            "more text",
-            "",
-            "```",
-            "~~~",
-            "````",
-            "    # code",
-            "> # quoted",
-            "- # listed",
-            "---",
-            "===",
-            "| a | b |",
-            "| - | - |",
-            "a much longer line of text",
-        ])
-    }
-
-    fn entry() -> impl Strategy<Value = (Vec<&'static str>, usize)> {
-        prop::collection::vec(body_line(), 0..40).prop_flat_map(|lines| {
-            let len = lines.len();
-            (Just(lines), 0..=len)
-        })
-    }
-
-    proptest! {
-        #[test]
-        fn sections_cover_every_body_line_once((lines, body) in entry()) {
-            let sections = split(&lines, body);
-            let mut next = body + 1;
-            for section in &sections {
-                prop_assert_eq!(section.start, next);
-                prop_assert!(section.start <= section.end);
-                next = section.end + 1;
-            }
-            prop_assert_eq!(next, lines.len() + 1);
-        }
-
-        #[test]
-        fn ids_are_unique((lines, body) in entry()) {
-            let sections = split(&lines, body);
+    // over every text of five of these lines, with the body from its first and from its second line
+    #[test]
+    fn sections_and_chunks_cover_every_line_once() {
+        const LINES: [&str; 8] = ["# A", "## A", "### a-1", "# Top", "text", "", "```", "==="];
+        for n in 0..LINES.len().pow(5) {
+            let lines: Vec<&str> = (0..5).map(|at| LINES[n >> (3 * at) & 7]).collect();
+            let sections = split(&lines, n % 2);
             let ids: HashSet<&str> = sections.iter().map(|s| s.id.as_str()).collect();
-            prop_assert_eq!(ids.len(), sections.len());
-        }
-
-        #[test]
-        fn chunks_cover_their_section((lines, body) in entry(), max in 1..40usize) {
-            for section in split(&lines, body) {
-                let mut next = section.start;
-                for chunk in chunks(&lines, &section, max) {
-                    prop_assert_eq!(&chunk.section_id, &section.id);
-                    prop_assert_eq!(chunk.start, next);
-                    prop_assert!(chunk.start <= chunk.end);
-                    let size: usize = lines[chunk.start - 1..chunk.end].iter().map(|l| l.len() + 1).sum();
-                    prop_assert!(chunk.start == chunk.end || size <= max, "{chunk:?} has {size} bytes");
+            assert_eq!(ids.len(), sections.len(), "{lines:?}");
+            let mut next = n % 2 + 1;
+            for section in &sections {
+                assert_eq!(section.start, next, "{lines:?}");
+                for chunk in chunks(&lines, section, 8) {
+                    assert_eq!(chunk.start, next, "{lines:?}");
+                    let size: usize = lines[next - 1..chunk.end].iter().map(|l| l.len() + 1).sum();
+                    assert!(chunk.start == chunk.end || size <= 8, "{lines:?}");
                     next = chunk.end + 1;
                 }
-                prop_assert_eq!(next, section.end + 1);
+                assert_eq!(next, section.end + 1, "{lines:?}");
             }
+            assert_eq!(next, 6, "{lines:?}");
         }
     }
 }

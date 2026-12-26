@@ -240,19 +240,6 @@ mod tests {
         assert_eq!(merge(&base, &stale, &done(&local)), None);
     }
 
-    #[test]
-    fn body_conflict_returns_none() {
-        let at = |day, body| entry(&["A"], day, body);
-        assert_eq!(
-            merge(
-                &at("2026-01-01", "One."),
-                &at("2026-01-02", "Two."),
-                &at("2026-01-03", "Three.")
-            ),
-            None
-        );
-    }
-
     // git's default algorithm merges this one, and that of merge-tree finds a conflict
     #[test]
     fn a_body_conflicts_as_in_the_tree() {

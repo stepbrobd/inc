@@ -20,11 +20,11 @@ use std::time::Duration;
 use anyhow::{Context, bail, ensure};
 use serde::Serialize;
 
-use crate::cli::cahier;
 use crate::config::Config;
 use crate::git::{BATCH_LIMIT, Git, Run, answer, contains, failure, rev};
-use crate::head::branch;
+use crate::head::{at_top, branch};
 use crate::lock::{LockError, RepoLock};
+use crate::shell::cahier;
 use replay::Takes;
 use state::{BlockReason, Blocked, Stamp, Status};
 
@@ -132,6 +132,7 @@ impl Refs {
 /// outcome.
 pub fn run(git: &Git, root: &Path, cfg: &Config, opts: &SyncOptions) -> anyhow::Result<Report> {
     let git = &git.clone().limit(BATCH_LIMIT);
+    at_top(git, root)?;
     let run = Sync {
         git,
         net: git.clone().batch().limit(opts.network_timeout),
@@ -293,7 +294,7 @@ impl Sync<'_> {
         }
     }
 
-    // pushes the tip the remote has to the mirrors that lack it, without the lock, since one may be slow
+    // pushes the tip the remote has to the mirrors, without the lock, since one may be slow
     fn mirrors(&self) -> anyhow::Result<BTreeMap<String, Stamp>> {
         let mut stamps = BTreeMap::new();
         let Some(tip) = Status::load(self.git)?.joined_origin else {
@@ -301,12 +302,7 @@ impl Sync<'_> {
         };
         let names = self.git.ok(&["remote"])?;
         for name in names.lines().filter(|name| *name != self.cfg.sync.remote) {
-            let tracking = format!("refs/remotes/{name}/{}", self.cfg.sync.branch);
-            let pushed = match rev(self.git, &tracking)? {
-                Some(has) if contains(self.git, &has, &tip)? => Ok(()),
-                _ => self.send(name, &tip)?.0,
-            };
-            stamps.insert(name.to_owned(), stamp(&pushed));
+            stamps.insert(name.to_owned(), stamp(&self.send(name, &tip, None)?.0));
         }
         // the mirrors have what they got, and the next run finds out again
         let Some(_lock) = lock(self.git, self.opts.lock_wait)? else {
@@ -360,14 +356,17 @@ impl Sync<'_> {
         )))
     }
 
-    // counts what git pull or another plain git command brought since the last run as shared, so that a rewrite of it
-    // is noticed
+    // counts what git clone, git pull or another plain git command brought since the last run as shared, so that a
+    // rewrite of it is noticed
     fn join_pulled(&self, status: &mut Status) -> anyhow::Result<()> {
         let ours = rev(self.git, &self.refs.local)?;
         let known = rev(self.git, &self.refs.tracking)?;
-        if let (Some(ours), Some(known), Some(joined)) = (ours, known, &status.joined_origin)
+        if let (Some(ours), Some(known)) = (ours, known)
             && contains(self.git, &ours, &known)?
-            && contains(self.git, &known, joined)?
+            && match &status.joined_origin {
+                Some(joined) => contains(self.git, &known, joined)?,
+                None => true,
+            }
         {
             status.joined_origin = Some(known);
         }
@@ -453,8 +452,8 @@ impl Sync<'_> {
 
     // the conflict an earlier run found, as long as `ours` and `theirs` still have it, and forgotten after that
     //
-    // One from before a rewrite is over, since its tip of the remote descends from the lost one. One that an adopt found stands
-    // before the rewrite is reported again, since its command is what finishes the adopt.
+    // One from before a rewrite is over, since its tip of the remote descends from the lost one. One that an adopt found
+    // stands before the rewrite is reported again, since its command is what finishes the adopt.
     fn standing(
         &self,
         ours: &str,

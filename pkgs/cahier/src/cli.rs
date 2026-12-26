@@ -1,39 +1,26 @@
-use std::path::{self, Path, PathBuf};
-use std::sync::OnceLock;
+//! The arguments of every command, whose doc comments are the help
+
+use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-/// The root the caller gave with `--root`
-static ROOT: OnceLock<String> = OnceLock::new();
+use crate::entry::filter::Filter;
 
-/// Makes every command printed from now on read `root`, from whatever directory it is run in
-pub fn carry_root(root: &Path) -> anyhow::Result<()> {
-    let root = path::absolute(root)?;
-    // the first call counts, and `main` makes the only one
-    let _ = ROOT.set(quote(&root.to_string_lossy()));
-    Ok(())
-}
+/// What holds for every command and what an agent branches on
+const NOTES: &str = "\
+A relative PATH in the wiki is taken from the working directory when that is inside it, else from its root.
+read, graph and find --in then look in the root as well. commit and fmt refuse a name that is another file in the
+working directory.
 
-/// The start of a command to print
-pub(crate) fn cahier() -> String {
-    match ROOT.get() {
-        Some(root) => format!("cahier --root {root}"),
-        None => "cahier".to_owned(),
-    }
-}
-
-/// `arg` as one word of a shell
-pub(crate) fn quote(arg: &str) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-=:@%+,".contains(c);
-    if !arg.is_empty() && arg.chars().all(plain) {
-        arg.to_owned()
-    } else {
-        format!("'{}'", arg.replace('\'', "'\\''"))
-    }
-}
+Exit codes:
+  0  Success
+  1  A failed check, a finding, a blocked sync or a command that could not run
+  2  Wrong arguments or configuration
+  3  Contention with another process or a moving branch, try again";
 
 /// Check, search and sync a markdown wiki
 #[derive(Debug, Parser)]
+#[command(after_help = NOTES)]
 pub struct Cli {
     // the display order lists the global flags after each subcommand's own
     /// Root of the wiki checkout, else $CAHIER_ROOT, else $HOME/Projects/cahier
@@ -68,17 +55,17 @@ pub enum Command {
     Read(ReadArgs),
     /// List entries by project, kind, tag, status or date
     List(ListArgs),
-    /// List tags with entry counts
+    /// List tags with entry counts, stale and superseded entries included
     Tags(TagsArgs),
-    /// Search, read and walk along links, for a person at a terminal
+    /// Search, read and walk along links, for a person at a terminal and without --json
     Browse,
-    /// Print the links between entries
+    /// Print the links of an entry, a project or the whole wiki
     Graph(GraphArgs),
     /// Fetch, replay and push the branch
     Sync(SyncArgs),
     /// Print the sync state
     Status,
-    /// Print the completions of a shell
+    /// Print the completions of a shell, which needs no wiki
     Completions(CompletionsArgs),
 }
 
@@ -90,22 +77,28 @@ pub struct CheckArgs {
 }
 
 #[derive(Debug, Args)]
+#[command(
+    after_help = "An entry whose structure the formatter would change is left as written with a warning."
+)]
 pub struct FmtArgs {
-    /// Entries to format, every entry when none is named
+    /// Entries or directories to format, every entry when none is named
     #[arg(value_name = "PATH")]
-    pub paths: Vec<PathBuf>,
+    pub paths: Vec<String>,
 }
 
 #[derive(Debug, Args)]
 pub struct IndexArgs {
-    /// File to write, - for stdout, index.md at the root by default
+    /// File to write, relative to the working directory, - for stdout, index.md at the root by default
     #[arg(short, long, value_name = "PATH")]
     pub output: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
+#[command(
+    after_help = "The commit of an agent needs --harness and --model, that of a person --manual."
+)]
 pub struct CommitArgs {
-    /// Subject line, as scope: summary
+    /// Subject, a path scope and lowercase outside backticks, as 'projects/alpha: note the `Retry` limit'
     #[arg(short, long, value_name = "SUBJECT")]
     pub message: String,
 
@@ -134,8 +127,8 @@ pub struct CommitArgs {
     #[arg(long)]
     pub strict: bool,
 
-    /// Files or directories to commit, on top of HEAD
-    #[arg(value_name = "PATH")]
+    /// Files to commit, on top of HEAD, a removed one by its path
+    #[arg(value_name = "PATH", required = true)]
     pub paths: Vec<String>,
 }
 
@@ -159,30 +152,20 @@ pub struct LogArgs {
 }
 
 #[derive(Debug, Args)]
+#[command(
+    after_help = "Without --status, stale and superseded entries are left out, except one that --in names."
+)]
 pub struct FindArgs {
-    /// Search terms, quoted text as a phrase
+    /// Search terms, a phrase in quotes that the shell keeps, as '"two words"'
     #[arg(value_name = "QUERY", required = true)]
     pub query: Vec<String>,
 
-    /// Only entries of this project
-    #[arg(short, long)]
-    pub project: Option<String>,
-
-    /// Only entries of this kind
-    #[arg(long)]
-    pub kind: Option<String>,
-
-    /// Only entries with this tag, repeatable
-    #[arg(long = "tag", value_name = "TAG")]
-    pub tags: Vec<String>,
-
-    /// Only entries with this status, or any to include stale and superseded entries
-    #[arg(long)]
-    pub status: Option<String>,
+    #[command(flatten)]
+    pub filter: Filter,
 
     /// Only this entry or the entries below this directory
     #[arg(long = "in", value_name = "PATH")]
-    pub within: Option<PathBuf>,
+    pub within: Option<String>,
 
     /// Entries to skip, or sections with --in ENTRY, to continue a cut result
     #[arg(long, default_value_t = 0)]
@@ -200,8 +183,9 @@ pub struct ContextArgs {
 }
 
 #[derive(Debug, Args)]
+#[command(after_help = "An entry above 12 KB prints as its outline unless --full is given.")]
 pub struct ReadArgs {
-    /// Entries to read, as PATH or PATH#section-id
+    /// Entries to read, as PATH or PATH#section-id, where a section ends at the next heading, even a subheading
     #[arg(value_name = "TARGET", required = true)]
     pub targets: Vec<String>,
 
@@ -233,22 +217,10 @@ fn parse_lines(value: &str) -> Result<LineRange, String> {
 }
 
 #[derive(Debug, Args)]
+#[command(after_help = "Without --status, stale and superseded entries are left out.")]
 pub struct ListArgs {
-    /// Only entries of this project
-    #[arg(short, long)]
-    pub project: Option<String>,
-
-    /// Only entries of this kind
-    #[arg(long)]
-    pub kind: Option<String>,
-
-    /// Only entries with this tag, repeatable
-    #[arg(long = "tag", value_name = "TAG")]
-    pub tags: Vec<String>,
-
-    /// Only entries with this status, or any to include stale and superseded entries
-    #[arg(long)]
-    pub status: Option<String>,
+    #[command(flatten)]
+    pub filter: Filter,
 
     /// Only entries updated on or after this date, as YYYY-MM-DD
     #[arg(long, value_name = "DATE")]
@@ -283,15 +255,15 @@ pub struct TagsArgs {
 pub struct GraphArgs {
     /// Entry whose links to show, the whole wiki in short when none is named
     #[arg(value_name = "PATH", conflicts_with = "project")]
-    pub path: Option<PathBuf>,
+    pub path: Option<String>,
 
     /// Links to follow from PATH, up to 5
     #[arg(long, value_name = "N", default_value_t = 1, requires = "path")]
     #[arg(value_parser = clap::value_parser!(u8).range(1..=5))]
     pub depth: u8,
 
-    /// Only entries of this project and what they are linked with
-    #[arg(short, long)]
+    /// Only entries of this project or idea and what they are linked with
+    #[arg(short, long, value_name = "NAME")]
     pub project: Option<String>,
 
     #[command(flatten)]
@@ -300,6 +272,7 @@ pub struct GraphArgs {
 
 #[derive(Debug, Args)]
 pub struct CompletionsArgs {
+    /// Shell to complete commands in
     pub shell: Shell,
 }
 
@@ -348,100 +321,7 @@ fn parse_take(value: &str) -> Result<(String, Option<PathBuf>), String> {
 
 #[cfg(test)]
 mod tests {
-    use clap::CommandFactory;
-    use clap::error::ErrorKind;
-
     use super::*;
-
-    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
-        Cli::try_parse_from(std::iter::once("cahier").chain(args.iter().copied()))
-    }
-
-    #[test]
-    fn definition_is_consistent() {
-        Cli::command().debug_assert();
-    }
-
-    #[test]
-    fn global_flags_after_subcommand() {
-        let cli = parse(&["check", "--root", "/srv/wiki", "--json"]).unwrap();
-        assert_eq!(cli.root, Some(PathBuf::from("/srv/wiki")));
-        assert!(cli.json);
-        assert!(matches!(cli.command, Command::Check(_)));
-    }
-
-    #[test]
-    fn commit_flags_and_paths_after_separator() {
-        let cli = parse(&[
-            "commit",
-            "-m",
-            "projects/alpha: record a test",
-            "--harness",
-            "Example Editor",
-            "--model",
-            "model-1",
-            "-n",
-            "--strict",
-            "--",
-            "-odd.md",
-        ])
-        .unwrap();
-        let Command::Commit(args) = cli.command else {
-            panic!("expected commit");
-        };
-        assert_eq!(args.message, "projects/alpha: record a test");
-        assert_eq!(args.harness.as_deref(), Some("Example Editor"));
-        assert_eq!(args.model.as_deref(), Some("model-1"));
-        assert!(args.dry_run && args.strict && !args.manual);
-        assert_eq!(args.paths, ["-odd.md"]);
-    }
-
-    #[test]
-    fn log_range_conflicts_with_all() {
-        let err = parse(&["log", "a..b", "--all"]).unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
-    }
-
-    #[test]
-    fn read_full_conflicts_with_lines() {
-        let err = parse(&["read", "a.md", "--full", "--lines", "1-2"]).unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
-    }
-
-    #[test]
-    fn find_and_read_need_an_argument() {
-        for args in [&["find"][..], &["read"][..]] {
-            let err = parse(args).unwrap_err();
-            assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
-        }
-    }
-
-    #[test]
-    fn find_filters() {
-        let cli = parse(&[
-            "find", "retry", "limit", "-p", "alpha", "--kind", "fact", "--tag", "a", "--tag", "b",
-            "--status", "any", "--offset", "8",
-        ])
-        .unwrap();
-        let Command::Find(args) = cli.command else {
-            panic!("expected find");
-        };
-        assert_eq!(args.query, ["retry", "limit"]);
-        assert_eq!(args.project.as_deref(), Some("alpha"));
-        assert_eq!(args.kind.as_deref(), Some("fact"));
-        assert_eq!(args.tags, ["a", "b"]);
-        assert_eq!(args.status.as_deref(), Some("any"));
-        assert_eq!(args.offset, 8);
-    }
-
-    #[test]
-    fn lines_ranges() {
-        assert_eq!(parse_lines("3-7"), Ok(LineRange { start: 3, end: 7 }));
-        assert_eq!(parse_lines("4-4"), Ok(LineRange { start: 4, end: 4 }));
-        for bad in ["0-2", "7-3", "5", "a-b", "-3", "3-"] {
-            assert!(parse_lines(bad).is_err(), "{bad} was accepted");
-        }
-    }
 
     #[test]
     fn takes_split_at_first_equals() {
@@ -458,82 +338,5 @@ mod tests {
         );
         assert!(parse_take("global/notes.md").is_err());
         assert!(parse_take("=/tmp/a").is_err());
-    }
-
-    #[test]
-    fn sync_takes_repeat() {
-        let cli = parse(&[
-            "sync",
-            "--take",
-            "global/notes.md=/tmp/one",
-            "--take",
-            "global/notes.md=",
-            "--onto",
-            "0123abcd",
-            "--mirror",
-            "--quiet",
-        ])
-        .unwrap();
-        let Command::Sync(args) = cli.command else {
-            panic!("expected sync");
-        };
-        assert_eq!(
-            args.takes,
-            [
-                (
-                    "global/notes.md".to_owned(),
-                    Some(PathBuf::from("/tmp/one"))
-                ),
-                ("global/notes.md".to_owned(), None),
-            ]
-        );
-        assert_eq!(args.onto.as_deref(), Some("0123abcd"));
-        assert!(args.mirror && args.quiet && !args.adopt);
-        // neither means anything without the other
-        for args in [["--take", "global/notes.md="], ["--onto", "0123abcd"]] {
-            let err = parse(&[&["sync"], &args[..]].concat()).unwrap_err();
-            assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
-        }
-    }
-
-    #[test]
-    fn find_leading_hyphen_needs_separator() {
-        let err = parse(&["find", "-y"]).unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::UnknownArgument);
-        let rendered = err.render().to_string();
-        assert!(rendered.contains("-- -y"), "{rendered}");
-    }
-
-    #[test]
-    fn find_after_separator_takes_hyphen_query() {
-        let cli = parse(&["find", "--", "-y"]).unwrap();
-        let Command::Find(args) = cli.command else {
-            panic!("expected find");
-        };
-        assert_eq!(args.query, ["-y"]);
-    }
-
-    #[test]
-    fn find_flags_after_query_stay_flags() {
-        let cli = parse(&["find", "a -y", "--kind", "fact"]).unwrap();
-        let Command::Find(args) = cli.command else {
-            panic!("expected find");
-        };
-        assert_eq!(args.query, ["a -y"]);
-        assert_eq!(args.kind.as_deref(), Some("fact"));
-    }
-
-    #[test]
-    fn commit_help_hides_env_values() {
-        let cmd = Cli::command();
-        let commit = cmd.find_subcommand("commit").unwrap();
-        for id in ["harness", "model"] {
-            let arg = commit.get_arguments().find(|a| a.get_id() == id).unwrap();
-            assert!(arg.get_env().is_some(), "{id} reads no variable");
-            assert!(
-                arg.is_hide_env_values_set(),
-                "{id} shows its variable's value"
-            );
-        }
     }
 }

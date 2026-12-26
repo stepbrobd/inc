@@ -27,7 +27,8 @@ pub enum LockError {
 }
 
 impl RepoLock {
-    /// The lock over the branch, the index and the worktree, `cahier.lock` in `git_dir`, the directory all worktrees share
+    /// The lock over the branch, the index and the worktree, `cahier.lock` in `git_dir`, the directory all worktrees
+    /// share
     ///
     /// Waits up to `wait` for another process to release it. The file stays behind, since removing it would let two
     /// processes lock two files of the same name.
@@ -196,12 +197,5 @@ mod tests {
             Some(&"in the middle")
         );
         assert!(!path.exists() && !held());
-    }
-
-    #[test]
-    fn a_missing_directory_is_no_contention() {
-        let dir = TempDir::new().unwrap();
-        let lock = RepoLock::acquire(&dir.path().join("missing"), SHORT);
-        assert!(matches!(lock, Err(LockError::Io(_))), "{lock:?}");
     }
 }

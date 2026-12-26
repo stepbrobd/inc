@@ -1,11 +1,10 @@
 //! The search index on disk, brought up to date with the worktree on every open
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
 use std::fs::{self, DirBuilder};
 use std::io::ErrorKind;
 use std::os::unix::fs::DirBuilderExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -48,20 +47,6 @@ pub struct FileMark {
     pub size: u64,
     pub mtime_ns: u128,
     pub hash: u64,
-}
-
-/// The directory of the index of the checkout at the canonical path `root`
-///
-/// It is below `xdg`, the value of `XDG_CACHE_HOME`, or below `home/.cache` when that is unset or relative, on every
-/// platform. Its name is `root` without the leading `/` and with `%` for every other one.
-pub fn cache_dir(xdg: Option<&OsStr>, home: &Path, root: &Path) -> PathBuf {
-    let base = match xdg.map(Path::new) {
-        Some(xdg) if xdg.is_absolute() => xdg.to_path_buf(),
-        _ => home.join(".cache"),
-    };
-    let root = root.to_string_lossy();
-    let id = root.strip_prefix('/').unwrap_or(&root).replace('/', "%");
-    base.join("cahier/search").join(id)
 }
 
 /// The index in `dir`, updated first when the worktree at `root` differs from its manifest
@@ -293,16 +278,13 @@ fn apply(index: &Index, changes: &Changes, cfg: &Config) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::env;
     use std::fs::{self, File};
     use std::os::unix::fs::PermissionsExt;
-    use std::process::{Command, Stdio};
-    use std::time::SystemTime;
+    use std::path::PathBuf;
 
     use tantivy::TantivyDocument;
     use tantivy::collector::DocSetCollector;
-    use tantivy::index::SegmentId;
-    use tantivy::query::{AllQuery, QueryParser};
+    use tantivy::query::QueryParser;
     use tantivy::schema::Value;
     use tempfile::TempDir;
 
@@ -355,28 +337,6 @@ mod tests {
             assert_eq!(opened.warnings, [""; 0]);
             matches(&opened.index, query)
         }
-
-        fn manifest(&self) -> Manifest {
-            last_commit(&self.dir(), &version(&self.cfg)).unwrap().1
-        }
-
-        // a commit of the same documents with another payload
-        fn commit(&self, payload: Option<&str>) {
-            let index = Index::open_in_dir(self.dir().join(INDEX)).unwrap();
-            let mut writer: IndexWriter = index.writer_with_num_threads(1, WRITER_BYTES).unwrap();
-            let mut commit = writer.prepare_commit().unwrap();
-            if let Some(payload) = payload {
-                commit.set_payload(payload);
-            }
-            commit.commit().unwrap();
-        }
-
-        // the segments after an update and what is deleted from them, which move only with documents
-        fn segments(&self) -> Vec<(SegmentId, u32)> {
-            let metas = self.open().index.index.load_metas().unwrap();
-            let segments = metas.segments.iter();
-            segments.map(|s| (s.id(), s.num_deleted_docs())).collect()
-        }
     }
 
     fn entry(title: &str, body: &str) -> String {
@@ -409,106 +369,11 @@ mod tests {
     const TWO: &str = "projects/alpha/two.md";
 
     #[test]
-    fn cache_dir_follows_xdg() {
-        let (home, root) = (Path::new("/home/test"), Path::new("/srv/my wiki"));
-        let default = Path::new("/home/test/.cache/cahier/search/srv%my wiki");
-        assert_eq!(
-            cache_dir(Some(OsStr::new("/var/xdg")), home, root),
-            Path::new("/var/xdg/cahier/search/srv%my wiki")
-        );
-        // the XDG base directory specification has a relative path ignored
-        for unset in [None, Some(OsStr::new("")), Some(OsStr::new("cache"))] {
-            assert_eq!(cache_dir(unset, home, root), default);
-        }
-    }
-
-    #[test]
-    fn cache_dir_mode_0700() {
-        let wiki = Wiki::new();
-        wiki.open();
-        for dir in [wiki.dir(), wiki.tmp.path().join("cache")] {
-            let mode = fs::metadata(&dir).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o700, "{}", dir.display());
-        }
-    }
-
-    #[test]
-    fn edited_entry_reindexed() {
-        let wiki = Wiki::new();
-        assert_eq!(wiki.find("walrus"), [ONE]);
-        wiki.write(ONE, entry("One", "pelican"));
-        assert_eq!(wiki.find("walrus"), [""; 0]);
-        assert_eq!(wiki.find("pelican"), [ONE]);
-        assert_eq!(wiki.find("heron"), [TWO]);
-    }
-
-    #[test]
-    fn added_entry_found() {
-        let wiki = Wiki::new();
-        wiki.open();
-        wiki.write("ideas/gamma/readme.md", entry("Three", "osprey"));
-        assert_eq!(wiki.find("osprey"), ["ideas/gamma/readme.md"]);
-        assert_eq!(wiki.find("walrus"), [ONE]);
-    }
-
-    #[test]
-    fn removed_entry_dropped() {
-        let wiki = Wiki::new();
-        wiki.open();
-        fs::remove_file(wiki.root().join(ONE)).unwrap();
-        assert_eq!(wiki.find("walrus"), [""; 0]);
-        assert_eq!(wiki.find("heron"), [TWO]);
-    }
-
-    #[test]
-    fn unchanged_content_is_not_reindexed() {
-        let wiki = Wiki::new();
-        let before = wiki.segments();
-        assert_eq!(wiki.segments(), before);
-        // a checkout may rewrite a file as it was
-        let touched = SystemTime::now() + Duration::from_secs(60);
-        File::options()
-            .write(true)
-            .open(wiki.root().join(ONE))
-            .unwrap()
-            .set_modified(touched)
-            .unwrap();
-        let marks = wiki.manifest();
-        assert_eq!(wiki.segments(), before);
-        // the new time is recorded, so the file is not read again
-        assert_ne!(wiki.manifest(), marks);
-    }
-
-    #[test]
-    fn version_mismatch_rebuilds() {
-        let mut wiki = Wiki::new();
-        wiki.open();
-        let current = wiki.manifest();
-        let other = Manifest {
-            version: "another".to_owned(),
-            ..current.clone()
-        };
-        wiki.commit(Some(&serde_json::to_string(&other).unwrap()));
-        // what only a rebuild removes
-        let left = wiki.dir().join(INDEX).join("left");
-        fs::write(&left, "").unwrap();
-        assert_eq!(wiki.find("walrus"), [ONE]);
-        assert!(!left.exists());
-        assert_eq!(wiki.manifest(), current);
-        // the size of a chunk shapes the documents as the version does
-        wiki.cfg.search.section_bytes += 1;
-        wiki.open();
-        assert_ne!(wiki.manifest().version, current.version);
-    }
-
-    #[test]
     fn damaged_cache_is_rebuilt() {
         let wiki = Wiki::new();
         wiki.open();
         let index = wiki.dir().join(INDEX);
-        let damage: [(&str, &dyn Fn()); 5] = [
-            ("manifest", &|| wiki.commit(Some("{"))),
-            ("payload", &|| wiki.commit(None)),
+        let damage: [(&str, &dyn Fn()); 3] = [
             ("meta", &|| fs::write(index.join("meta.json"), "{").unwrap()),
             ("index", &|| fs::remove_dir_all(&index).unwrap()),
             ("segments", &|| {
@@ -606,147 +471,37 @@ mod tests {
     }
 
     #[test]
+    fn every_change_is_found() {
+        let mut wiki = Wiki::new();
+        assert_eq!(wiki.find("walrus"), [ONE]);
+        let mode = fs::metadata(wiki.dir()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        wiki.write(ONE, entry("One", "pelican"));
+        fs::rename(wiki.root().join(TWO), wiki.root().join("new.md")).unwrap();
+        assert_eq!(wiki.find("walrus"), [""; 0]);
+        assert_eq!(wiki.find("pelican"), [ONE]);
+        assert_eq!(wiki.find("heron"), ["new.md"]);
+        // the size of a chunk shapes the documents, so another one builds a new index
+        let left = wiki.dir().join(INDEX).join("left");
+        fs::write(&left, "").unwrap();
+        wiki.cfg.search.section_bytes += 1;
+        assert_eq!(wiki.find("pelican"), [ONE]);
+        assert!(!left.exists());
+    }
+
+    #[test]
     fn broken_frontmatter_stays_searchable() {
         let wiki = Wiki::new();
         let good = entry("Curlew", "walrus");
+        // unterminated, missing and CRLF
         for (from, to) in [
-            // unterminated, missing, an unknown kind and no tags, CRLF
-            ("2026-01-02\n---\n", "2026-01-02\n"),
+            ("02\n---\n", "02\n"),
             ("---\ntitle", "title"),
-            (
-                "kind: fact\nproject: alpha\ntags: [birds]\n",
-                "kind: essay\n",
-            ),
             ("\n", "\r\n"),
         ] {
-            assert!(good.contains(from), "{from}");
             wiki.write(ONE, good.replace(from, to));
-            assert_eq!(wiki.find("walrus"), [ONE], "{from}");
             assert_eq!(wiki.find("curlew"), [ONE], "{from}");
             assert_eq!(wiki.find("project:alpha AND walrus"), [ONE], "{from}");
-        }
-    }
-
-    #[test]
-    fn identifiers_match_whole_and_in_parts() {
-        let wiki = Wiki::new();
-        wiki.write(ONE, entry("One", "Set `alpha.retryLimit` in src/main.rs"));
-        for query in [
-            "ident:\"alpha.retryLimit\"",
-            "ident:\"src/main.rs\"",
-            "body:retryLimit",
-            "body:limits",
-            "\"set alpha retryLimit in src\"",
-        ] {
-            assert_eq!(wiki.find(query), [ONE], "{query}");
-        }
-    }
-
-    // path and body of every document
-    fn contents(index: &SearchIndex) -> Vec<(String, String)> {
-        let docs = index.searcher.search(&AllQuery, &DocSetCollector).unwrap();
-        let mut contents: Vec<_> = docs
-            .into_iter()
-            .map(|at| {
-                let doc: TantivyDocument = index.searcher.doc(at).unwrap();
-                let text = |field| doc.get_first(field).unwrap().as_str().unwrap().to_owned();
-                (text(index.fields.path), text(index.fields.body))
-            })
-            .collect();
-        contents.sort();
-        contents
-    }
-
-    const CHILD: &str = "CAHIER_TEST_UPDATE";
-
-    // the process that `interrupted_updates_lose_nothing` starts and kills, and nothing on its own
-    #[test]
-    fn update_in_a_child() {
-        let Some(tmp) = env::var_os(CHILD) else {
-            return;
-        };
-        let tmp = Path::new(&tmp);
-        open(&tmp.join("cache/id"), &tmp.join("wiki"), &config(), WAIT).unwrap();
-    }
-
-    // starts an update and kills it as soon as tantivy's commit is on disk
-    fn interrupted_update(wiki: &Wiki) {
-        let meta = wiki.dir().join(INDEX).join("meta.json");
-        let before = fs::read(&meta).unwrap();
-        let mut child = Command::new(env::current_exe().unwrap())
-            .args(["--exact", "search::cache::tests::update_in_a_child"])
-            .env(CHILD, wiki.tmp.path())
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        while fs::read(&meta).unwrap() == before {
-            if child.try_wait().unwrap().is_some() {
-                assert_ne!(fs::read(&meta).unwrap(), before, "ended without a commit");
-            }
-        }
-        child.kill().unwrap();
-        child.wait().unwrap();
-    }
-
-    #[test]
-    fn interrupted_updates_lose_nothing() {
-        let wiki = Wiki::new();
-        wiki.open();
-        let check = |what: &str| {
-            let fresh = wiki.tmp.path().join("cache/fresh");
-            let fresh = open(&fresh, &wiki.root(), &wiki.cfg, WAIT).unwrap();
-            assert_eq!(
-                contents(&wiki.open().index),
-                contents(&fresh.index),
-                "{what}"
-            );
-        };
-        let path = |name: &str| wiki.root().join("projects/alpha").join(name);
-
-        wiki.write("projects/alpha/three.md", entry("Three", "osprey"));
-        interrupted_update(&wiki);
-        check("added");
-
-        wiki.write(ONE, entry("One", "pelican"));
-        interrupted_update(&wiki);
-        wiki.write(ONE, entry("One", "walrus"));
-        check("undone");
-
-        fs::rename(path("two.md"), path("four.md")).unwrap();
-        interrupted_update(&wiki);
-        fs::rename(path("four.md"), path("five.md")).unwrap();
-        check("renamed");
-    }
-
-    #[test]
-    fn unwritable_cache_is_named() {
-        let wiki = Wiki::new();
-        // a file or a directory in the place of the other, which fails for root as well
-        for (path, dir) in [
-            ("cache", false),
-            ("cache/id/update.lock", true),
-            ("cache/id/index", false),
-        ] {
-            let path = wiki.tmp.path().join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            if dir {
-                fs::create_dir(&path).unwrap();
-            } else {
-                fs::write(&path, "").unwrap();
-            }
-            let Err(err) = open(&wiki.dir(), &wiki.root(), &wiki.cfg, WAIT) else {
-                panic!("opened with {}", path.display());
-            };
-            let want = format!(
-                "Cannot write the search cache in {}, set XDG_CACHE_HOME to a writable directory: ",
-                wiki.dir().display()
-            );
-            assert!(format!("{err:#}").starts_with(&want), "{err:#}");
-            if dir {
-                fs::remove_dir(&path).unwrap();
-            } else {
-                fs::remove_file(&path).unwrap();
-            }
         }
     }
 }

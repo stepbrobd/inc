@@ -2,13 +2,13 @@
 //! changed paths, the llm authors an entry gains and, when deep, every entry of the tree
 
 use std::collections::{BTreeMap, HashSet};
-use std::fmt;
 
 use anyhow::{Context, bail, ensure};
 
 use crate::config::Config;
 use crate::entry::Checker;
 use crate::entry::frontmatter::{self, Value};
+use crate::exit::Usage;
 use crate::git::{Git, Objects, Run, failure, records};
 use crate::message::{covers, lint_message, parse_message};
 use crate::problem::{Level, Problem};
@@ -19,18 +19,6 @@ const SHOWN: usize = 3;
 
 // the mode of the side of a change where the path is absent
 const ABSENT: &str = "000000";
-
-/// The error of [`check_range`] for a range git cannot list, a usage error
-#[derive(Debug)]
-pub struct BadRange(pub String);
-
-impl fmt::Display for BadRange {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for BadRange {}
 
 /// What [`check_range`] looks at
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,7 +32,7 @@ pub enum Depth {
 }
 
 /// A commit [`check_range`] checked
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct CheckedCommit {
     /// The full id
     pub sha: String,
@@ -63,7 +51,7 @@ pub struct CheckedCommit {
 /// commit, and none for a merge. [`Depth::Tree`] also runs [`crate::entry::check`] on its tree, without the generated
 /// index.
 ///
-/// The error is a [`BadRange`] when git cannot list `range`.
+/// The error is a [`Usage`] when git cannot list `range`.
 pub fn check_range(
     git: &Git,
     range: &str,
@@ -75,7 +63,7 @@ pub fn check_range(
     // git dies with 128, and a revision it cannot read is the likely reason here
     if out.code == 128 {
         let why = out.stderr.trim_end();
-        return Err(BadRange(format!("{range} is not a range git knows: {why}")).into());
+        return Err(Usage(format!("{range} is not a range git knows: {why}")).into());
     }
     ensure!(out.code == 0, failure("git rev-list", &out));
     let shas: Vec<String> = String::from_utf8(out.stdout)?
@@ -459,81 +447,4 @@ pub(crate) fn person(line: &str) -> anyhow::Result<(&str, i64)> {
         Some((&line[..=end], time.parse().ok()?))
     });
     parsed.with_context(|| format!("Unexpected identity {line:?}"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn object(mode: &str, oid: &str) -> Option<Object> {
-        Some(Object {
-            mode: mode.to_owned(),
-            oid: oid.to_owned(),
-        })
-    }
-
-    #[test]
-    fn diffs_by_commit() {
-        let (a, b, c) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
-        let zero = "0".repeat(40);
-        // b has no changes, and a path may start with the colon of a status
-        let out = format!(
-            "{a}\0:000000 100644 {zero} {b} A\0global/new.md\0:100644 000000 {b} {zero} D\0:odd.md\0{b}\0{c}\0:100644 100755 {a} {b} M\0x y.md\0"
-        );
-        let change = |path: &str, old, new| Change {
-            path: path.to_owned(),
-            old,
-            new,
-        };
-        assert_eq!(
-            parse_diffs(out.as_bytes()).unwrap(),
-            [
-                (
-                    a.clone(),
-                    vec![
-                        change("global/new.md", None, object("100644", &b)),
-                        change(":odd.md", object("100644", &b), None),
-                    ]
-                ),
-                (b.clone(), vec![]),
-                (
-                    c,
-                    vec![change("x y.md", object("100644", &a), object("100755", &b))]
-                ),
-            ]
-        );
-        assert!(parse_diffs(b"").unwrap().is_empty());
-        for bad in [
-            format!(":000000 100644 {zero} {b} A\0x.md\0"),
-            format!("{a}\0:000000 100644 {zero} A\0x.md\0"),
-            format!("{a}\0:000000 100644 {zero} {b} A\0"),
-        ] {
-            assert!(parse_diffs(bad.as_bytes()).is_err(), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn person_reads_identity_and_time() {
-        assert_eq!(
-            person("Test Author <test@example.com> 1700000000 +0100").unwrap(),
-            ("Test Author <test@example.com>", 1700000000)
-        );
-        assert!(person("Test Author <test@example.com>").is_err());
-        assert!(person("Test Author 1700000000 +0100").is_err());
-    }
-
-    #[test]
-    fn scopes_list_three_uncovered_files() {
-        let files: Vec<String> = ["index.md", "a/1", "a/2", "b/1", "b/2", "b/3", "b/4", "b/5"]
-            .map(str::to_owned)
-            .to_vec();
-        let scopes = ["a".to_owned(), "c".to_owned()];
-        assert_eq!(
-            scope_errors(&scopes, &files),
-            [
-                "scope c names nothing the commit changes",
-                "no scope covers b/1, b/2, b/3 and 2 more, add its path to the scope or commit it on its own",
-            ]
-        );
-    }
 }

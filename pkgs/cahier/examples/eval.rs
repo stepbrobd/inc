@@ -14,7 +14,7 @@ use anyhow::{Context, bail};
 use cahier::config::{self, Config};
 use cahier::render;
 use cahier::search::SearchIndex;
-use cahier::search::query::{FindQuery, Found};
+use cahier::search::query::{FindQuery, Found, Hit};
 use clap::Parser;
 use serde::Serialize;
 
@@ -127,41 +127,27 @@ fn row(line: &str) -> anyhow::Result<Row> {
 }
 
 fn run(index: &SearchIndex, cfg: &Config, row: &Row) -> anyhow::Result<Outcome> {
-    let found = index.find(&row.query, &cfg.search)?;
-    let text = render::find_text(&found, &row.query, cfg.search.max_bytes);
+    let mut found = index.find(&row.query, &cfg.search)?;
+    let text = render::find_text(&mut found, &row.query, cfg.search.max_bytes);
     Ok(Outcome {
-        rank: Some(rank(&found, &text, Path::new(&row.expected), row.lines)),
+        rank: Some(rank(&found, Path::new(&row.expected), row.lines)),
         bytes: Some(text.len()),
         empty: Some(found.total_entries == 0),
     })
 }
 
-// the place of the expected entry, or with `lines` that of the first section with a match there, in what was printed
-//
-// the byte budget can keep a hit off the page
-fn rank(found: &Found, text: &str, expected: &Path, lines: Option<(u64, u64)>) -> usize {
-    let mut place = 0;
-    for hit in &found.hits {
-        if lines.is_none() {
-            place += 1;
-            let shown = text
-                .lines()
-                .any(|line| line.starts_with(&format!("{}:", hit.path)));
-            if shown && Path::new(&hit.path) == expected {
-                return place;
-            }
-            continue;
+// the place of the expected entry, or with `lines` that of the first section with a match there, on the page
+fn rank(found: &Found, expected: &Path, lines: Option<(u64, u64)>) -> usize {
+    let expected = |hit: &Hit| Path::new(&hit.path) == expected;
+    let place = match lines {
+        None => found.hits.iter().position(expected),
+        Some((from, to)) => {
+            let hits = found.hits.iter();
+            let mut sections = hits.flat_map(|hit| hit.sections.iter().map(move |at| (hit, at)));
+            sections.position(|(hit, at)| expected(hit) && (from..=to).contains(&at.line))
         }
-        for section in &hit.sections {
-            place += 1;
-            let shown = text.contains(&format!("  more: {}\n", section.more));
-            let inside = lines.is_some_and(|(from, to)| (from..=to).contains(&section.line));
-            if shown && inside && Path::new(&hit.path) == expected {
-                return place;
-            }
-        }
-    }
-    0
+    };
+    place.map_or(0, |at| at + 1)
 }
 
 fn summary<'a>(outcomes: impl Iterator<Item = &'a Outcome> + Clone) -> Summary {

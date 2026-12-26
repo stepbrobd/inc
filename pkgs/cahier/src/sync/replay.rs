@@ -12,9 +12,9 @@ use anyhow::{Context, bail, ensure};
 use super::resolve::{conflict_dir, dump_conflict, merge_entry, store};
 use super::state::{BlockReason, Blocked, Tips};
 use super::{Stop, Sync, short};
-use crate::cli::quote;
 use crate::git::{Git, Run, failure, line, records, rev};
 use crate::head::{Changes, Scratch, change};
+use crate::shell::quote;
 
 /// What merges rely on, over anything the user configured for their own
 const CONFIG: [&str; 6] = [
@@ -224,7 +224,6 @@ impl Original {
         let run = Run {
             env: self.author.clone(),
             input: Some(self.message.clone()),
-            ..Run::default()
         };
         let out = git.out(&args, run)?;
         Ok(match out.code {

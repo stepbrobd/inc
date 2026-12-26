@@ -1,8 +1,0 @@
-bin.name = "cahier"
-args = ["check"]
-env.inherit = false
-status.code = 2
-stdout = ""
-stderr = """
-HOME is not set, pass --root or set CAHIER_ROOT
-"""

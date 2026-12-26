@@ -30,7 +30,6 @@ rustPlatform.buildRustPackage {
 
   useNextest = true;
 
-  # a systemd user unit has no ssh on PATH, and as a suffix the system's own still wins
   postInstall = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
     installShellCompletion --cmd cahier \
       --bash <($out/bin/cahier completions bash) \

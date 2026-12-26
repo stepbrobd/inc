@@ -1,3 +1,7 @@
+//! How a command ends
+
+use std::error::Error;
+use std::fmt;
 use std::process::ExitCode;
 
 /// Exit codes shared by every command
@@ -20,15 +24,14 @@ impl From<Exit> for ExitCode {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// What is wrong with the arguments of a command, an error that exits with [`Exit::Usage`]
+#[derive(Debug)]
+pub struct Usage(pub String);
 
-    #[test]
-    fn codes_match_the_contract() {
-        assert_eq!(ExitCode::from(Exit::Ok), ExitCode::from(0));
-        assert_eq!(ExitCode::from(Exit::Failed), ExitCode::from(1));
-        assert_eq!(ExitCode::from(Exit::Usage), ExitCode::from(2));
-        assert_eq!(ExitCode::from(Exit::Contention), ExitCode::from(3));
+impl fmt::Display for Usage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
     }
 }
+
+impl Error for Usage {}

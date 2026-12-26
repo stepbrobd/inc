@@ -4,7 +4,7 @@ use std::path::Path;
 
 use super::{emit, emit_json};
 use crate::cli::CommitArgs;
-use crate::commit::{self, CommitOptions, CommitResult};
+use crate::commit::{self, CommitResult};
 use crate::config::Config;
 use crate::exit::Exit;
 use crate::git::Git;
@@ -18,17 +18,8 @@ use crate::sync::auto::{self, Push};
 /// The text output prints what was fixed, reformatted and committed to stdout, and each warning and error to stderr.
 /// The JSON output is the [`CommitResult`] on stdout in either case.
 pub fn run(root: &Path, cfg: &Config, json: bool, args: &CommitArgs) -> anyhow::Result<Exit> {
-    let opts = CommitOptions {
-        message: args.message.clone(),
-        harness: args.harness.clone(),
-        model: args.model.clone(),
-        manual: args.manual,
-        dry_run: args.dry_run,
-        strict: args.strict,
-        paths: args.paths.clone(),
-    };
     let git = Git::new(root);
-    let (mut result, exit) = commit::run(&git, root, cfg, &opts)?;
+    let (mut result, exit) = commit::run(&git, root, cfg, args)?;
     if !json {
         print_text(&result)?;
     }

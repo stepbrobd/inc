@@ -11,28 +11,20 @@ use crate::cli::CheckArgs;
 use crate::config::Config;
 use crate::entry::{self, Checked, spelling::Spelling};
 use crate::exit::Exit;
-use crate::problem::{Level, Problem};
+use crate::problem::Problem;
 use crate::snapshot::Snapshot;
 
 #[derive(Serialize)]
 struct Report<'a> {
     /// The entries without a problem
     entries: usize,
-    problems: Vec<Shown<'a>>,
+    problems: &'a [Problem],
     #[serde(skip_serializing_if = "Option::is_none")]
     fixed: Option<&'a [String]>,
 }
 
 /// Why a file that somebody saved after it was read is not rewritten
 pub(crate) const EDITED: &str = "left as it is, it changed in the meantime, run the command again";
-
-/// A problem as the JSON output of a command shows it
-#[derive(Serialize)]
-pub(crate) struct Shown<'a> {
-    path: Option<&'a str>,
-    msg: &'a str,
-    level: Level,
-}
 
 /// Checks every entry below `root`, after fixing spelling when asked, and fails on any error
 ///
@@ -46,29 +38,26 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &CheckArgs) -> anyhow::R
         None
     };
     let checked = entry::check(&Snapshot::from_worktree(root, cfg)?, cfg)?;
+    report(&checked, json, fixed.as_deref())
+}
+
+/// Prints what `checked` found, with the paths `fixed` in the JSON output when given, and fails when there is a problem
+pub(super) fn report(
+    checked: &Checked,
+    json: bool,
+    fixed: Option<&[String]>,
+) -> anyhow::Result<Exit> {
     if json {
         let report = Report {
             entries: checked.entries.len(),
-            problems: shown(&checked.problems),
-            fixed: fixed.as_deref(),
+            problems: &checked.problems,
+            fixed,
         };
         emit_json(&report)?;
     } else {
-        print_text(&checked)?;
+        print_text(checked)?;
     }
-    Ok(outcome(&checked.problems))
-}
-
-/// The problems as the JSON output shows them
-pub(crate) fn shown(problems: &[Problem]) -> Vec<Shown<'_>> {
-    problems
-        .iter()
-        .map(|problem| Shown {
-            path: problem.path.as_deref(),
-            msg: &problem.msg,
-            level: problem.level,
-        })
-        .collect()
+    Ok(outcome(checked))
 }
 
 /// Prints each problem and their count to stderr, or the count of entries to stdout when there is none
@@ -84,12 +73,12 @@ pub(crate) fn print_text(checked: &Checked) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Fails when one of `problems` is an error, warnings alone pass
-pub(crate) fn outcome(problems: &[Problem]) -> Exit {
-    if problems.iter().any(|problem| problem.level == Level::Error) {
-        Exit::Failed
-    } else {
+/// Fails when there is a problem
+pub(crate) fn outcome(checked: &Checked) -> Exit {
+    if checked.problems.is_empty() {
         Exit::Ok
+    } else {
+        Exit::Failed
     }
 }
 
@@ -135,15 +124,6 @@ fn fix_spelling(
 mod tests {
     use super::*;
 
-    fn problem(level: Level) -> Problem {
-        Problem {
-            level,
-            path: Some("global/notes.md".to_owned()),
-            msg: "a finding".to_owned(),
-            fixable: false,
-        }
-    }
-
     #[test]
     fn an_edit_since_the_snapshot_is_kept() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -163,15 +143,5 @@ mod tests {
         let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
         assert_eq!(read("a.md"), edited);
         assert_eq!(read("b.md"), "while\n");
-    }
-
-    #[test]
-    fn only_errors_fail() {
-        assert_eq!(outcome(&[]), Exit::Ok);
-        assert_eq!(outcome(&[problem(Level::Warning)]), Exit::Ok);
-        assert_eq!(
-            outcome(&[problem(Level::Warning), problem(Level::Error)]),
-            Exit::Failed
-        );
     }
 }

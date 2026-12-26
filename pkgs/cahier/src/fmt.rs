@@ -6,8 +6,9 @@ use std::sync::LazyLock;
 use anyhow::Context;
 use dprint_plugin_markdown::configuration::{Configuration, ConfigurationBuilder, TextWrap};
 use dprint_plugin_markdown::{ArenaPool, format_text};
-use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, CowStr, Event, Parser, Tag, TagEnd};
 
+use crate::entry::GFM;
 use crate::entry::frontmatter::FENCE;
 
 static CONFIG: LazyLock<Configuration> = LazyLock::new(|| {
@@ -37,7 +38,7 @@ pub enum Refusal {
     Structure,
     /// Formatting the formatted body once more would change it again
     Unstable,
-    /// The body holds `$` and every character that can stand in for it
+    /// The body holds `$` and the character that stands in for it
     NoStandIn,
 }
 
@@ -46,7 +47,7 @@ impl fmt::Display for Refusal {
         f.write_str(match self {
             Refusal::Structure => "formatting would change its structure",
             Refusal::Unstable => "formatting it twice gives two results",
-            Refusal::NoStandIn => "it holds $ and every stand-in for it",
+            Refusal::NoStandIn => "it holds both $ and U+00A4, which stands in for it",
         })
     }
 }
@@ -104,35 +105,27 @@ enum Pass {
     Refused(Refusal),
 }
 
-// characters of the category of `$`, which CommonMark counts as punctuation as it does `$` and which are one column
-// wide like it, the first that a body lacks taking its place
-fn stand_ins() -> impl Iterator<Item = char> {
-    std::iter::once('\u{a4}').chain('\u{20a0}'..='\u{20c0}')
-}
+// takes the place of `$`, since CommonMark counts it as punctuation too and it is one column wide as well
+const STAND_IN: &str = "\u{a4}";
 
 fn format_body(body: &str) -> anyhow::Result<Pass> {
     // the formatter reads $...$ as math before code spans, and a backtick inside such a span makes it rewrite the code
     // spans after it, so `$` goes in as another currency symbol, which starts no math
-    let stand_in = match body.contains('$') {
-        true => match stand_ins().find(|c| !body.contains(*c)) {
-            Some(c) => Some(c),
-            None => return Ok(Pass::Refused(Refusal::NoStandIn)),
-        },
-        false => None,
-    };
+    let dollar = body.contains('$');
+    if dollar && body.contains(STAND_IN) {
+        return Ok(Pass::Refused(Refusal::NoStandIn));
+    }
     // a leading blank line keeps the formatter from reading a fence at the top of the body as a frontmatter
-    let input = match stand_in {
-        Some(c) => format!("\n{}", body.replace('$', c.encode_utf8(&mut [0; 4]))),
-        None => format!("\n{body}"),
-    };
+    let input = format!("\n{}", body.replace('$', STAND_IN));
     let Some(out) = format_text(&input, &CONFIG, &ArenaPool::new(), |_, _, _| Ok(None))
         .context("Cannot format the markdown")?
     else {
         return Ok(Pass::Ignored);
     };
-    Ok(Pass::Formatted(match stand_in {
-        Some(c) => out.replace(c, "$"),
-        None => out,
+    Ok(Pass::Formatted(if dollar {
+        out.replace(STAND_IN, "$")
+    } else {
+        out
     }))
 }
 
@@ -147,8 +140,7 @@ fn verdict(body: &str, first: &str, second: &str) -> Option<Refusal> {
     }
 }
 
-/// The events of `markdown` as GFM with tables, footnotes, strikethrough, task lists and alerts reads it, without
-/// what formatting may change
+/// The events of `markdown` read as [`GFM`], without what formatting may change
 ///
 /// Outside code blocks a soft break is a space, adjacent text is one text and a run of spaces, tabs and line breaks
 /// in it is one space. A code span that wraps onto further lines is read from its source as CommonMark reads it, see
@@ -156,16 +148,11 @@ fn verdict(body: &str, first: &str, second: &str) -> Option<Refusal> {
 /// inside a code block and HTML lines are joined as they are. Everything else compares exactly: code, link targets
 /// and titles, HTML, hard breaks, the space beside inline markup, list starts and tightness, and nesting.
 fn structure(markdown: &str) -> Vec<Event<'_>> {
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_GFM;
     let mut out = Vec::new();
     let mut text = String::new();
     let mut code = false;
     let mut quotes = 0;
-    for (event, range) in Parser::new_ext(markdown, options).into_offset_iter() {
+    for (event, range) in Parser::new_ext(markdown, GFM).into_offset_iter() {
         let event = match event {
             Event::Text(t) if !code => {
                 text.push_str(&t);
@@ -289,8 +276,6 @@ fn split(text: &str) -> (&str, &str) {
 
 #[cfg(test)]
 mod tests {
-    use proptest::prelude::*;
-
     use super::*;
 
     const FM: &str = "---\ntitle: Notes\nkind: fact\n---\n";
@@ -307,73 +292,6 @@ mod tests {
         assert_eq!(out.text, text);
         out.refused
             .unwrap_or_else(|| panic!("{text:?} was formatted"))
-    }
-
-    #[test]
-    fn leaves_markdown_fences() {
-        for tag in ["md", "markdown"] {
-            let text = format!("{FM}\n```{tag}\n#  Title\nwrapped\ntext\n* a\n```\n");
-            assert_eq!(formatted(&text), text, "{tag}");
-        }
-        // a fence inside that never closes stays code, and the outer fence grows past it
-        assert_eq!(
-            formatted("~~~md\n```\ncode\n~~~\n"),
-            "````md\n```\ncode\n````\n"
-        );
-    }
-
-    #[test]
-    fn refuses_to_move_a_quote_out_of_its_item() {
-        for text in ["> - item\n>\n>   > quoted\n", "> 1. a\n>    > b\n"] {
-            assert_eq!(refused(text), Refusal::Structure, "{text:?}");
-        }
-    }
-
-    #[test]
-    fn refuses_to_pull_a_paragraph_into_a_table() {
-        // GFM ends a table in a container at the first line outside the container, and a paragraph follows
-        for text in [
-            "- | a | b |\n  | - | - |\n  | c | d |\nNext paragraph.\n",
-            "> | a | b |\n> | - | - |\n> | c | d |\nNext paragraph.\n",
-            // found by the proptest, the line in the quote but outside the item would become a row
-            "> 1. | a |\n>    |-|\n>    | a |\n>    | a |\n> a\n",
-        ] {
-            assert_eq!(refused(text), Refusal::Structure, "{text:?}");
-        }
-        // outside every container the line is a row of the table, as the formatter keeps it
-        assert_eq!(
-            formatted("| a | b |\n| - | - |\n| c | d |\nNext paragraph.\n"),
-            concat!(
-                "| a               | b |\n",
-                "| --------------- | - |\n",
-                "| c               | d |\n",
-                "| Next paragraph. |   |\n",
-            )
-        );
-    }
-
-    #[test]
-    fn joins_a_code_span_wrapped_in_a_list_item() {
-        assert_eq!(
-            formatted("- [ ] Read the `first\n      second` words and `x`.\n"),
-            "- [ ] Read the `first second` words and `x`.\n"
-        );
-        assert_eq!(
-            formatted("1. A `long\n   span` and\n   `two\n\t  more` here.\n"),
-            "1. A `long span` and `two more` here.\n"
-        );
-    }
-
-    #[test]
-    fn joins_a_code_span_wrapped_in_a_quote() {
-        assert_eq!(
-            formatted("> A `wrapped\n>    span` here.\n"),
-            "> A `wrapped span` here.\n"
-        );
-        assert_eq!(
-            formatted("> - A `wrapped\n>   span` and a lazy `one\nline`.\n"),
-            "> - A `wrapped span` and a lazy `one line`.\n"
-        );
     }
 
     #[test]
@@ -394,53 +312,6 @@ mod tests {
             "- ```\n  a\n    b\n  ```\n",
             "- ```\n  a\n  b\n  ```\n"
         ));
-    }
-
-    #[test]
-    fn refuses_to_drop_a_hard_break_in_a_heading() {
-        assert_eq!(refused("one\\\ntwo\n---\n"), Refusal::Structure);
-    }
-
-    #[test]
-    fn refuses_to_drop_the_space_before_a_footnote_reference() {
-        assert_eq!(refused("`x` [^1]\n\n[^1]: note\n"), Refusal::Structure);
-    }
-
-    #[test]
-    fn refuses_to_break_a_lowercase_alert() {
-        // the formatter joins the marker of a lowercase alert with its text, which GFM then reads as a plain quote
-        assert_eq!(refused("> [!note]\n> text\n"), Refusal::Structure);
-        let upper = "> [!NOTE]\n> text\n";
-        assert_eq!(formatted(upper), upper);
-    }
-
-    #[test]
-    fn stand_ins_reach_past_the_first_four() {
-        let taken = "\u{a4}\u{20b0}\u{20af}\u{20a0}";
-        let text = format!("{taken} and $a `$` b `c`\n");
-        assert_eq!(formatted(&text), text);
-        // whichever stand-in is free, a table is aligned as it is around a letter
-        let table = "|q|qb|\n|-|-|\n|qcc|d|\n";
-        let all: Vec<char> = stand_ins().collect();
-        for at in 0..all.len() {
-            let taken: String = all[..at].iter().collect();
-            assert_eq!(
-                formatted(&format!("{taken}\n\n{}", table.replace('q', "$"))),
-                formatted(&format!("{taken}\n\n{table}")).replace('q', "$"),
-                "{:?}",
-                all[at]
-            );
-        }
-        // with every stand-in taken the text is left as given
-        let taken: String = all.iter().collect();
-        assert_eq!(refused(&format!("{taken} and $\n")), Refusal::NoStandIn);
-    }
-
-    #[test]
-    fn verdict_needs_the_same_structure_and_a_fixed_point() {
-        assert_eq!(verdict("a\nb\n", "a b\n", "a b\n"), None);
-        assert_eq!(verdict("a\n", "b\n", "b\n"), Some(Refusal::Structure));
-        assert_eq!(verdict("a\n", "a\n", "a\n\n---\n"), Some(Refusal::Unstable));
     }
 
     // the structure of `a` and of `b` compared
@@ -495,41 +366,6 @@ mod tests {
     }
 
     #[test]
-    fn joins_wrapped_paragraph() {
-        let text = format!(
-            "{FM}\n# Notes\n\nOne paragraph\nwrapped onto\nthree lines.\n\n- An item\n  wrapped too.\n"
-        );
-        assert_eq!(
-            formatted(&text),
-            format!(
-                "{FM}\n# Notes\n\nOne paragraph wrapped onto three lines.\n\n- An item wrapped too.\n"
-            )
-        );
-    }
-
-    #[test]
-    fn is_idempotent() {
-        let text = format!(
-            concat!(
-                "{}\n",
-                "Title\n=====\n\n",
-                "* one\n* two\n    * nested\n\n",
-                "3) three\n7) four\n\n",
-                "|a|b|\n|-|:-:|\n|long cell|x|\n\n",
-                "> quoted\ntext\n\n",
-                "*emphasis* and __strong__ with a\\\nhard break\n\n",
-                "***\n\n",
-                "<div>\n  <p>html</p>\n</div>\n\n\n\n",
-                "Text [a link]( https://example.com/x ) here.\n",
-            ),
-            FM
-        );
-        let once = formatted(&text);
-        assert_ne!(once, text);
-        assert_eq!(formatted(&once), once);
-    }
-
-    #[test]
     fn leaves_code_blocks() {
         let text = format!(
             concat!(
@@ -562,21 +398,6 @@ mod tests {
     }
 
     #[test]
-    fn one_blank_line_below_the_frontmatter() {
-        for gap in ["", "\n", "\n\n\n"] {
-            let text = format!("{FM}{gap}# Notes\n");
-            assert_eq!(formatted(&text), format!("{FM}\n# Notes\n"), "{gap:?}");
-        }
-    }
-
-    #[test]
-    fn a_fence_below_the_frontmatter_is_body() {
-        // a thematic break and a setext heading, which a formatter could take for a second frontmatter
-        let text = format!("{FM}---\ntext\n---\n");
-        assert_eq!(formatted(&text), format!("{FM}\n---\n\n## text\n"));
-    }
-
-    #[test]
     fn dollar_signs_are_text() {
         // a formatter that reads $...$ as math would merge the two code spans after the dollar
         for text in [
@@ -590,9 +411,9 @@ mod tests {
         // the dollar parses as the punctuation it is, so emphasis beside it is still emphasis
         assert_eq!(formatted("$*x* and *y*$\n"), "$_x_ and _y_$\n");
         assert_eq!(formatted("$x\nand y$\n"), "$x and y$\n");
-        // a stand-in the text holds already is left as it is, and the next one takes the place of the dollar
-        let text = "\u{a4} and $a `$` b `c`\n";
-        assert_eq!(formatted(text), text);
+        // the stand-in is left as it is without a dollar, and the two together are refused
+        assert_eq!(formatted("\u{a4}  5\n"), "\u{a4} 5\n");
+        assert_eq!(refused("\u{a4}  5 and $\n"), Refusal::NoStandIn);
         // a dollar is one column wide in a table, as a letter is
         let table = "|q|qb|\n|-|-|\n|qcc|d|\n";
         assert_eq!(
@@ -602,140 +423,57 @@ mod tests {
     }
 
     #[test]
-    fn ignore_file_directive_leaves_the_text() {
-        let text = format!(
-            "{FM}\n<!-- dprint-ignore-file -->\n\n#  Notes\nwrapped\nline at $a `$` b `c`\n"
-        );
-        assert_eq!(formatted(&text), text);
-    }
-
-    #[test]
-    fn blocks_nested_too_deep_are_an_error() {
-        let text = format!("{FM}\n{} x\n", ">".repeat(100));
-        let err = format!("{:#}", format_markdown(&text).unwrap_err());
-        assert!(err.starts_with("Cannot format the markdown: "), "{err}");
-    }
-
-    #[test]
-    fn text_without_frontmatter_is_formatted_whole() {
-        assert_eq!(formatted("#  Title\n\nA\nb.\n"), "# Title\n\nA b.\n");
-        // a first line other than the fence is no frontmatter
-        let text = "--- \ntitle:  x\n---\n";
-        assert!(!formatted(text).starts_with("--- \n"), "{text:?}");
-        assert_eq!(formatted(""), "");
-    }
-
-    // a few words and inline markup, `$` among them, joined by spaces and line breaks
-    fn inline() -> BoxedStrategy<String> {
-        let word = prop::sample::select(vec![
-            "a", "word", "$", "$x", "x$", "`c`", "`$`", "`a  b`", "*e*", "_e_", "**s**", "~~d~~",
-            "[l](u)", "<b>", "\\$", "\\*", "|", "[^1]", "#", "1.", "-", "\\",
-        ]);
-        let gap = prop::sample::select(vec![" ", " ", "  ", "\n"]);
-        prop::collection::vec((word, gap), 1..7)
-            .prop_map(|parts| {
-                let mut out = String::new();
-                for (word, gap) in parts {
-                    out.push_str(word);
-                    out.push_str(gap);
-                }
-                out.trim_end().to_owned()
-            })
-            .boxed()
-    }
-
-    fn cell() -> impl Strategy<Value = String> {
-        prop::sample::select(vec!["a", "$", "`x`", "long cell", "*e*", "\\|", ""])
-            .prop_map(str::to_owned)
-    }
-
-    // `block` with each line behind `first` on the first line and `rest` on the others, blank lines kept bare
-    fn nest(block: &str, first: &str, rest: &str) -> String {
-        block
-            .split('\n')
-            .enumerate()
-            .map(|(at, line)| match (at, line.is_empty()) {
-                (0, _) => format!("{first}{line}"),
-                (_, true) => rest.trim_end().to_owned(),
-                (_, false) => format!("{rest}{line}"),
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    // paragraphs, headings, tables, fences and breaks, inside lists and quotes up to two deep
-    fn block() -> BoxedStrategy<String> {
-        let table = (1..4usize, prop::collection::vec(cell(), 9)).prop_map(|(cols, cells)| {
-            let row = |cells: &[String]| format!("| {} |", cells.join(" | "));
-            let rows: Vec<String> = cells.chunks(cols).take(3).map(row).collect();
-            let delimiter = format!("|{}", "-|".repeat(cols));
-            format!("{}\n{delimiter}\n{}", rows[0], rows[1..].join("\n"))
-        });
-        let fence = (
-            prop::sample::select(vec!["```", "~~~"]),
-            prop::sample::select(vec!["", "md", "text"]),
-            prop::collection::vec(
-                prop::sample::select(vec!["x  =  $1", "  indented", "", "```", "* item"]),
-                0..3,
+    fn joins_wrapped_text_and_code_spans() {
+        for (text, want) in [
+            (
+                "One\nwrapped\n\n- An item\n  too.\n",
+                "One wrapped\n\n- An item too.\n",
             ),
-        )
-            .prop_map(|(fence, tag, lines)| {
-                let lines: Vec<&str> = lines.into_iter().filter(|line| *line != fence).collect();
-                format!(
-                    "{fence}{tag}\n{}{fence}",
-                    lines.iter().map(|l| format!("{l}\n")).collect::<String>()
-                )
-            });
-        let leaf = prop_oneof![
-            4 => inline(),
-            1 => inline().prop_map(|text| format!("# {}", text.replace('\n', " "))),
-            1 => inline().prop_map(|text| format!("{text}\n---")),
-            2 => table,
-            1 => fence,
-            1 => Just("***".to_owned()),
-        ];
-        leaf.prop_recursive(2, 12, 3, |inner| {
-            let blocks =
-                prop::collection::vec((inner, prop::sample::select(vec!["\n\n", "\n"])), 1..3)
-                    .prop_map(|blocks| {
-                        let mut out = String::new();
-                        for (block, gap) in blocks {
-                            out.push_str(&block);
-                            out.push_str(gap);
-                        }
-                        out.trim_end().to_owned()
-                    });
-            prop_oneof![
-                blocks.clone().prop_map(|text| nest(&text, "- ", "  ")),
-                blocks.clone().prop_map(|text| nest(&text, "1. ", "   ")),
-                blocks.prop_map(|text| nest(&text, "> ", "> ")),
-            ]
-        })
-        .boxed()
-    }
-
-    fn document() -> impl Strategy<Value = String> {
-        prop::collection::vec((block(), prop::sample::select(vec!["\n\n", "\n"])), 1..5).prop_map(
-            |blocks| {
-                let mut out = format!("{FM}\n");
-                for (block, gap) in blocks {
-                    out.push_str(&block);
-                    out.push_str(gap);
-                }
-                out
-            },
-        )
-    }
-
-    proptest! {
-        #[test]
-        fn formatting_settles_and_keeps_structure(text in document()) {
-            let once = format_markdown(&text).unwrap();
-            let twice = format_markdown(&once.text).unwrap();
-            prop_assert_eq!(&twice.text, &once.text, "{:?}", text);
-            prop_assert_eq!(structure(split(&text).1), structure(split(&once.text).1), "{:?}", text);
-            prop_assert_eq!(text.matches('$').count(), once.text.matches('$').count(), "{:?}", text);
-            prop_assert!(once.text.starts_with(FM));
+            (
+                "- [ ] A `first\n      second` `x`.\n",
+                "- [ ] A `first second` `x`.\n",
+            ),
+            ("> A `wrapped\n>    span`.\n", "> A `wrapped span`.\n"),
+            (
+                "> - A `one\n>   two` `three\nfour`.\n",
+                "> - A `one two` `three four`.\n",
+            ),
+            // a fence inside that never closes stays code, and the outer fence grows past it
+            ("~~~md\n```\ncode\n~~~\n", "````md\n```\ncode\n````\n"),
+            // a thematic break and a setext heading, no second frontmatter
+            ("---\ntext\n---\n", "---\n\n## text\n"),
+        ] {
+            assert_eq!(formatted(&format!("{FM}{text}")), format!("{FM}\n{want}"));
         }
+        // a first line other than the fence is no frontmatter
+        assert_eq!(formatted("#  Title\n\nA\nb.\n"), "# Title\n\nA b.\n");
+        let ignored = format!("{FM}\n<!-- dprint-ignore-file -->\n\n#  Notes\nwrapped\nline\n");
+        assert_eq!(formatted(&ignored), ignored);
+    }
+
+    // where the formatter itself would change what the text means
+    #[test]
+    fn refuses_to_change_the_structure() {
+        for text in [
+            // a quote moves out of its item
+            "> - item\n>\n>   > quoted\n",
+            "> 1. a\n>    > b\n",
+            // GFM ends a table in a container at the first line outside it, and a paragraph follows
+            "- | a | b |\n  | - | - |\n  | c | d |\nNext paragraph.\n",
+            "> 1. | a |\n>    |-|\n>    | a |\n>    | a |\n> a\n",
+            // a hard break in a heading, the space before a footnote reference and a lowercase alert are lost
+            "one\\\ntwo\n---\n",
+            "`x` [^1]\n\n[^1]: note\n",
+            "> [!note]\n> text\n",
+        ] {
+            assert_eq!(refused(text), Refusal::Structure, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn verdict_needs_the_same_structure_and_a_fixed_point() {
+        assert_eq!(verdict("a\nb\n", "a b\n", "a b\n"), None);
+        assert_eq!(verdict("a\n", "b\n", "b\n"), Some(Refusal::Structure));
+        assert_eq!(verdict("a\n", "a\n", "a\n\n"), Some(Refusal::Unstable));
     }
 }

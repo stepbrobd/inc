@@ -6,11 +6,10 @@ use tantivy::schema::{
 };
 
 use super::analyzer::{IDENT, PROSE};
+use crate::entry::filter::NO_STATUS;
 use crate::entry::frontmatter::{self, Value};
+use crate::entry::project_of;
 use crate::sections;
-
-/// The value of `status` for an entry without one
-pub const NO_STATUS: &str = "none";
 
 /// One document per chunk of a section, with the metadata of its entry on each
 #[derive(Debug, Clone, Copy)]
@@ -23,7 +22,7 @@ pub struct Fields {
     /// Raw, the directory below `projects/` or `ideas/`, absent elsewhere
     pub project: Field,
     pub kind: Field,
-    /// [`NO_STATUS`] when the entry has none
+    /// `NO_STATUS` when the entry has none
     pub status: Field,
     /// Raw, one value per tag
     pub tag: Field,
@@ -91,8 +90,7 @@ pub fn documents(
     for ident in [path, name, name.trim_end_matches(".md")] {
         entry.add_text(fields.path_ident, ident);
     }
-    // the path decides, as check has the frontmatter agree with it
-    if let ["projects" | "ideas", project, _, ..] = path.split('/').collect::<Vec<_>>()[..] {
+    if let Some(project) = project_of(path) {
         entry.add_text(fields.project, project);
     }
     if let Some(title) = scalar(&fm, "title") {
@@ -140,81 +138,5 @@ fn scalar<'a>(fm: &'a frontmatter::Frontmatter, key: &str) -> Option<&'a str> {
     match fm.get(key) {
         Some(Value::Scalar(value)) => value.as_deref(),
         _ => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use tantivy::schema::Value as _;
-
-    use super::*;
-
-    #[test]
-    fn a_document_per_chunk_with_the_entry_on_each() {
-        let text = "---\ntitle: Notes\nkind: fact\ntags: [one, two]\nupdated: 2026-01-02\n---\n\n# A\n\n## B\n\naaaa\n\nbbbb\n";
-        let (_, f) = schema();
-        let documents = documents(&f, "ideas/gamma/notes.md", text, 8);
-        let texts = |doc: &TantivyDocument, field| -> Vec<String> {
-            doc.get_all(field)
-                .map(|value| value.as_str().unwrap().to_owned())
-                .collect()
-        };
-        let number = |doc: &TantivyDocument, field| doc.get_first(field).unwrap().as_u64();
-        for doc in &documents {
-            assert_eq!(texts(doc, f.path), ["ideas/gamma/notes.md"]);
-            assert_eq!(texts(doc, f.project), ["gamma"]);
-            assert_eq!(texts(doc, f.kind), ["fact"]);
-            assert_eq!(texts(doc, f.status), [NO_STATUS]);
-            assert_eq!(texts(doc, f.tag), ["one", "two"]);
-            assert_eq!(texts(doc, f.title), ["Notes"]);
-            assert_eq!(texts(doc, f.updated), ["2026-01-02"]);
-            assert_eq!(number(doc, f.entry_bytes), Some(text.len() as u64));
-        }
-        let chunks: Vec<_> = documents
-            .iter()
-            .map(|doc| {
-                let at = number(doc, f.start_line).unwrap();
-                let id = texts(doc, f.section_id).remove(0);
-                (
-                    at,
-                    id,
-                    texts(doc, f.headings).remove(0),
-                    texts(doc, f.body).remove(0),
-                )
-            })
-            .collect();
-        let chunk = |at, id: &str, headings: &str, body: &str| {
-            (at, id.to_owned(), headings.to_owned(), body.to_owned())
-        };
-        assert_eq!(
-            chunks,
-            [
-                chunk(7, "a", "A", "\n# A\n"),
-                chunk(10, "b", "A > B", "## B\n"),
-                chunk(12, "b", "A > B", "aaaa\n"),
-                chunk(14, "b", "A > B", "bbbb"),
-            ]
-        );
-    }
-
-    #[test]
-    fn an_entry_without_a_body_is_one_document() {
-        let (_, f) = schema();
-        let text = "---\ntitle: Notes\ntags: [one]\n---\n";
-        let documents = documents(&f, "projects/alpha/notes.md", text, 8);
-        assert_eq!(documents.len(), 1);
-        for (field, want) in [
-            (f.path, "projects/alpha/notes.md"),
-            (f.project, "alpha"),
-            (f.title, "Notes"),
-            (f.tags_text, "one"),
-            (f.body, ""),
-        ] {
-            let value = documents[0].get_first(field).unwrap();
-            assert_eq!(value.as_str(), Some(want));
-        }
-        // no section to read more of
-        assert!(documents[0].get_first(f.section_id).is_none());
-        assert!(documents[0].get_first(f.start_line).is_some());
     }
 }

@@ -9,11 +9,11 @@ use serde::Deserialize;
 
 use super::Stop;
 use super::state::BlockReason;
-use crate::cli::quote;
 use crate::git::{Git, Run};
+use crate::shell::quote;
 
 /// The rules, at the root of the wiki
-const CONFIG: &str = ".gitleaks.toml";
+pub const CONFIG: &str = ".gitleaks.toml";
 
 // told apart from 1, with which gitleaks ends on an error
 const FOUND: i32 = 9;
@@ -36,23 +36,22 @@ struct Finding {
 
 /// Stops when the commits of `from..to` hold a secret, or when the scan did not finish
 ///
-/// Nothing else that gitleaks prints is passed on. It runs under the limit of `git`.
-pub fn scan(git: &Git, root: &Path, from: &str, to: &str) -> anyhow::Result<()> {
+/// The rules are the [`CONFIG`] in `rules`. Nothing else that gitleaks prints is passed on. It runs under the limit of
+/// `git`.
+pub fn scan(git: &Git, rules: &Path, from: &str, to: &str) -> anyhow::Result<()> {
     let block = |detail, paths| Err(Stop::blocked(BlockReason::Secrets, detail, paths));
-    if !root.join(CONFIG).is_file() {
-        let detail = format!("{CONFIG} is missing, and nothing is pushed without a scan");
-        return block(detail, Vec::new());
-    }
     let exit = FOUND.to_string();
     let log_opts = format!("--log-opts={LOG_OPTS} {from}..{to}");
     // gitleaks allows what a .gitleaksignore in its source or its working directory lists, and nobody commits that
     // file, so it reads the git directory, which has none
     let dir = std::path::absolute(git.common_dir()?)?;
-    let dir = dir
-        .to_str()
-        .with_context(|| format!("{} is not UTF-8", dir.display()))?;
+    let utf8 = |path: &Path| {
+        let path = path.to_str().map(str::to_owned);
+        path.with_context(|| format!("The path of {CONFIG} is not UTF-8"))
+    };
+    let (dir, rules) = (&*utf8(&dir)?, &*utf8(&rules.join(CONFIG))?);
     let args = [
-        &["git", "--no-banner", "--redact", "--config", CONFIG][..],
+        &["git", "--no-banner", "--redact", "--config", rules][..],
         // a comment in an entry allows nothing, the rules do
         &[
             "--log-level",
@@ -92,8 +91,9 @@ pub fn scan(git: &Git, root: &Path, from: &str, to: &str) -> anyhow::Result<()> 
                 code => format!("exit code {code}"),
             };
             let detail = format!(
-                "The scan for secrets did not finish ({why}), run gitleaks git --redact --ignore-gitleaks-allow --gitleaks-ignore-path {dir} --config {CONFIG} '{log_opts}' {dir} to see why",
-                dir = quote(dir)
+                "The scan for secrets did not finish ({why}), run gitleaks git --redact --ignore-gitleaks-allow --gitleaks-ignore-path {dir} --config {rules} '{log_opts}' {dir} to see why",
+                dir = quote(dir),
+                rules = quote(rules)
             );
             return block(detail, Vec::new());
         }

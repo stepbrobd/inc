@@ -14,13 +14,13 @@ use tantivy::snippet::SnippetGenerator;
 use tantivy::{Searcher, TantivyDocument, Term};
 
 use super::SearchIndex;
-use super::schema::NO_STATUS;
 use super::words::{Word, words};
-use crate::cli::cahier;
-use crate::commands::read::WHOLE_BYTES;
-use crate::config::{Boost, Schema, SearchCfg};
+use crate::config::{Boost, SearchCfg};
 use crate::entry::HIDDEN;
+use crate::entry::filter::{ANY, Filter, NO_STATUS, Names, close};
+use crate::render::WHOLE_BYTES;
 use crate::sections::slug;
+use crate::shell::command;
 
 // weight of the parts of a word such as `alpha.retryLimit` next to the whole, the same in every field, since with the
 // weight of a title they would outrank the whole word in a body
@@ -40,8 +40,6 @@ const STOP_WORDS: [&str; 57] = [
     "who", "why", "will", "with",
 ];
 
-const SUGGESTIONS: usize = 5;
-
 // how far the end of a snippet moves to reach the end of a word
 const WORD_BYTES: usize = 60;
 
@@ -49,27 +47,15 @@ const WORD_BYTES: usize = 60;
 #[derive(Debug, Clone, Default)]
 pub struct FindQuery {
     pub text: String,
-    pub project: Option<String>,
-    pub kind: Option<String>,
-    /// An entry has to have all of them
-    pub tags: Vec<String>,
-    pub status: StatusFilter,
+    /// Without a status it leaves out neither kind of entry when [`FindQuery::within`] names one
+    pub filter: Filter,
     /// The path of an entry, or of a directory with a `/` at its end
     pub within: Option<String>,
     /// Entries to skip
     pub offset: usize,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum StatusFilter {
-    /// Neither `stale` nor `superseded`, except in an entry that [`FindQuery::within`] names
-    #[default]
-    Default,
-    Any,
-    Only(String),
-}
-
-/// One page of entries, the best first
+/// One page of entries, the best first, or all sections of one entry after the offset
 #[derive(Debug, Clone, Serialize)]
 pub struct Found {
     pub hits: Vec<Hit>,
@@ -81,7 +67,7 @@ pub struct Found {
     pub ranked_sections: usize,
     /// Sections that match, a long one counted once per chunk as in `ranked_sections`
     pub matching_sections: usize,
-    /// Entries that hold every word and that [`StatusFilter::Default`] leaves out
+    /// Entries that hold every word and that the default status leaves out
     pub hidden_entries: usize,
     /// Words that only entries left out hold
     pub only_hidden: Vec<String>,
@@ -133,51 +119,19 @@ type Clause = (Occur, Box<dyn Query>);
 type Entry = (String, Vec<TantivyDocument>);
 
 impl SearchIndex {
-    /// What makes `q` a usage error: no word to search for, or a filter that no entry can pass
-    pub fn problem(&self, q: &FindQuery, schema: &Schema) -> anyhow::Result<Option<String>> {
+    /// What makes `q` a usage error, which is no word to search for
+    pub fn problem(&self, q: &FindQuery) -> anyhow::Result<Option<String>> {
         if self.words(&q.text)?.is_empty() {
             let text = &q.text;
             let outline = match &q.within {
                 Some(path) if !is_dir(path) => {
-                    format!(". For the outline: {} read {path}", cahier())
+                    format!(". For the outline: {}", command(&["read", path]))
                 }
                 _ => String::new(),
             };
             return Ok(Some(format!(
                 "No searchable word in {text:?}, a word has two letters or digits{outline}"
             )));
-        }
-        let status = match &q.status {
-            StatusFilter::Only(status) if status != NO_STATUS => Some(status),
-            _ => None,
-        };
-        let statuses = ["any", NO_STATUS].map(str::to_owned);
-        let statuses = [&statuses[..], &schema.statuses].concat();
-        for (what, value, valid) in [
-            ("kind", q.kind.as_ref(), &schema.kinds),
-            ("status", status, &statuses),
-        ] {
-            if let Some(value) = value.filter(|value| !valid.contains(value)) {
-                let valid = valid.join(", ");
-                return Ok(Some(format!("Unknown {what} {value}, one of: {valid}")));
-            }
-        }
-        let project = q
-            .project
-            .iter()
-            .map(|name| ("project", self.fields.project, name));
-        let tags = q.tags.iter().map(|name| ("tag", self.fields.tag, name));
-        for (what, field, name) in project.chain(tags) {
-            let name = Term::from_field_text(field, name);
-            if self.searcher.search(&term(name.clone()), &Count)? == 0 {
-                let name = text(&name);
-                let close = self.close_names(field, &[&name])?;
-                let close = match close.is_empty() {
-                    true => String::new(),
-                    false => format!(", close: {}", close.join(", ")),
-                };
-                return Ok(Some(format!("Unknown {what} {name}{close}")));
-            }
         }
         Ok(None)
     }
@@ -190,7 +144,7 @@ impl SearchIndex {
         let words = self.words(&q.text)?;
         let fields = self.searched(&cfg.boost, entry.is_some());
         let filters = self.filters(q, false);
-        let hides = q.status == StatusFilter::Default && entry.is_none();
+        let hides = q.filter.status.is_none() && entry.is_none();
         let hidden = self.filters(q, true);
         // the parts of a word weigh the same in every field
         let flat: Vec<_> = fields.iter().map(|&(field, _)| (field, PART)).collect();
@@ -242,19 +196,18 @@ impl SearchIndex {
             }
         }
         let suggestions = if expanded.len() == words.len() {
-            let words: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
-            self.close_names(self.fields.tag, &words)?
+            let words: Vec<&str> = words.iter().map(|word| bare(&word.text)).collect();
+            close(&self.names()?.tags, &words)
         } else {
             Vec::new()
         };
         let query = BooleanQuery::from(clauses);
         let matching_sections = self.count(&filters, query.clone())?;
-        let (ranked_sections, entries) = self.entries(&query, &filters, cfg.top_sections)?;
+        let (ranked_sections, entries) = self.entries(&query, &filters, cfg.top_sections.get())?;
         let mut snippets = SnippetGenerator::create(&self.searcher, &query, self.fields.body)?;
         snippets.set_max_num_chars(cfg.snippet_chars);
         let total_entries = entries.len();
-        let mut entry_sections = None;
-        let mut hits = Vec::new();
+        let (mut hits, mut entry_sections) = (Vec::new(), None);
         if entry.is_some() {
             entry_sections = Some(0);
             for (path, chunks) in entries {
@@ -263,19 +216,16 @@ impl SearchIndex {
                 hits.extend((!hit.sections.is_empty()).then_some(hit));
             }
         } else {
-            for (path, chunks) in entries
-                .into_iter()
-                .skip(q.offset)
-                .take(cfg.entries_per_page)
-            {
-                let limit = cfg.sections_per_entry;
-                hits.push(self.hit(path, &chunks, &snippets, cfg, 0, limit)?.1);
+            let page = cfg.entries_per_page.get();
+            for (path, chunks) in entries.into_iter().skip(q.offset).take(page) {
+                hits.push(self.hit(path, &chunks, &snippets, cfg, 0, 1)?.1);
             }
         }
-        let next = q.offset.saturating_add(hits.len());
+        let shown: usize = hits.iter().map(|hit| hit.sections.len()).sum();
+        let next = q.offset.saturating_add(shown);
+        let total = entry_sections.unwrap_or(total_entries);
         Ok(Found {
-            next_offset: (entry.is_none() && !hits.is_empty() && next < total_entries)
-                .then_some(next),
+            next_offset: (shown > 0 && next < total).then_some(next),
             hits,
             total_entries,
             entry_sections,
@@ -396,25 +346,22 @@ impl SearchIndex {
         Ok(Vec::new())
     }
 
-    // names in a raw field close to one of `words`, the nearest first
-    fn close_names(&self, field: Field, words: &[&str]) -> anyhow::Result<Vec<String>> {
-        let mut names = Vec::new();
-        for distance in 0..=2 {
-            for word in words {
-                let word = bare(word);
-                if word.chars().count() < CLOSE_CHARS {
-                    continue;
-                }
-                let word = Term::from_field_text(field, &word.to_lowercase());
-                for name in close_terms(&self.searcher, word, distance)? {
-                    if !names.contains(&name) {
-                        names.push(name);
-                    }
+    /// The projects and tags of the indexed entries
+    pub fn names(&self) -> anyhow::Result<Names> {
+        let names = |field| -> anyhow::Result<BTreeSet<String>> {
+            let mut names = BTreeSet::new();
+            for name in self.terms_from(field, "")? {
+                // a term outlives its documents until its segment is merged
+                if self.count(&[], term(Term::from_field_text(field, &name)))? > 0 {
+                    names.insert(name);
                 }
             }
-        }
-        names.truncate(SUGGESTIONS);
-        Ok(names)
+            Ok(names)
+        };
+        Ok(Names {
+            projects: names(self.fields.project)?,
+            tags: names(self.fields.tag)?,
+        })
     }
 
     // the entries with a match
@@ -509,14 +456,19 @@ impl SearchIndex {
             Box::new(term(Term::from_field_text(field, value)))
         };
         let mut must: Vec<Box<dyn Query>> = Vec::new();
-        must.extend(q.project.iter().map(|project| is(f.project, project)));
-        must.extend(q.kind.iter().map(|kind| is(f.kind, kind)));
-        must.extend(q.tags.iter().map(|tag| is(f.tag, tag)));
+        must.extend(
+            q.filter
+                .project
+                .iter()
+                .map(|project| is(f.project, project)),
+        );
+        must.extend(q.filter.kind.iter().map(|kind| is(f.kind, kind)));
+        must.extend(q.filter.tags.iter().map(|tag| is(f.tag, tag)));
         must.extend(q.within.iter().map(|within| self.inside(within)));
         let mut clauses: Vec<Clause> = Vec::new();
-        match &q.status {
-            StatusFilter::Only(status) => must.push(is(f.status, status)),
-            StatusFilter::Default if q.within.as_deref().is_none_or(is_dir) => {
+        match q.filter.status.as_deref() {
+            Some(status) if status != ANY => must.push(is(f.status, status)),
+            None if q.within.as_deref().is_none_or(is_dir) => {
                 let old = any(HIDDEN.map(|status| is(f.status, status)).into());
                 if hidden {
                     must.push(Box::new(old));
@@ -524,7 +476,7 @@ impl SearchIndex {
                     clauses.push((Occur::MustNot, Box::new(old)));
                 }
             }
-            StatusFilter::Default | StatusFilter::Any => {}
+            _ => {}
         }
         clauses.extend(
             must.into_iter().map(|query| -> Clause {
@@ -567,17 +519,16 @@ impl SearchIndex {
         // the best chunk for each command, as chunks of a section that prints whole have the same
         let mut places: Vec<(String, &TantivyDocument)> = Vec::new();
         for chunk in chunks {
-            let read = format!("{} read {path}", cahier());
             let more = match string(chunk, f.section_id) {
-                None => read,
+                None => command(&["read", &path]),
                 Some(id) if sizes.get(&id).is_none_or(|size| *size <= WHOLE_BYTES) => {
-                    format!("{read}#{id}")
+                    command(&["read", &format!("{path}#{id}")])
                 }
                 Some(_) => {
                     let start = number(chunk, f.start_line);
                     let body = string(chunk, f.body).unwrap_or_default();
                     let end = start + newlines(&body);
-                    format!("{read} --lines {start}-{end}")
+                    command(&["read", &path, "--lines", &format!("{start}-{end}")])
                 }
             };
             if places.iter().all(|(known, _)| *known != more) {
@@ -750,7 +701,7 @@ fn snippet(
     };
     let space = |c: char| c.is_whitespace();
     let before = &text[..range.start];
-    let word = before.len() - before.rfind(space).map_or(0, |at| at + 1);
+    let word = before.rsplit(space).next().unwrap_or_default().len();
     let start = range.start - if word > WORD_BYTES { 0 } else { word };
     let after = &text[range.end..];
     let word = after.find(space).unwrap_or(after.len());

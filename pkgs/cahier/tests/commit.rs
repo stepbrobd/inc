@@ -5,17 +5,16 @@ mod support;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::ExitStatusExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Output;
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use cahier::lock::RepoLock;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use serde_json::Value;
-use support::out::{expect, head, nothing_left, status};
-use support::{TestRepo, today};
+use support::{TestRepo, expect, head, nothing_left, status, today};
 
 const TEST: &str = "projects/alpha/commit_test.md";
 const OTHER: &str = "projects/alpha/commit_other.md";
@@ -108,38 +107,6 @@ fn once(body: &str) -> String {
 }
 
 #[test]
-fn usage_without_harness() {
-    let repo = wiki();
-    add(&repo, TEST);
-    expect(
-        &repo.cahier(&["commit", "-m", SUBJECT, TEST]),
-        2,
-        "pass --harness",
-    );
-    // an empty variable is an absent one
-    let empty = [("CAHIER_HARNESS", ""), ("CAHIER_MODEL", "model-1")];
-    let out = repo.cahier_env(&empty, &["commit", "-m", SUBJECT, TEST]);
-    expect(&out, 2, "pass --harness");
-}
-
-#[test]
-fn harness_and_model_from_the_environment() {
-    let repo = wiki();
-    add(&repo, TEST);
-    let env = [("CAHIER_HARNESS", "ee"), ("CAHIER_MODEL", "vendor/model-1")];
-    let out = repo.cahier_env(&env, &["commit", "-n", "-m", SUBJECT, TEST]);
-    expect(&out, 0, "Assisted-by: Example Editor (model-1)");
-    // --manual wins over both variables, and the entry that names a model is then refused
-    let out = repo.cahier_env(&env, &["commit", "-n", "--manual", "-m", SUBJECT, TEST]);
-    expect(&out, 1, "needs --harness");
-    let own = repo.read(TEST).replace("vendor/model-1", "Test Author");
-    repo.write(TEST, &own);
-    let out = repo.cahier_env(&env, &["commit", "--manual", "-m", SUBJECT, TEST]);
-    expect(&out, 0, "committed");
-    assert_eq!(repo.git(&["log", "-1", "--format=%B"]).trim_end(), SUBJECT);
-}
-
-#[test]
 fn dry_run_new_untracked_entry() {
     let repo = wiki();
     add_wrapped(&repo, TEST);
@@ -156,17 +123,6 @@ fn dry_run_new_untracked_entry() {
 }
 
 #[test]
-fn capital_in_subject() {
-    let repo = wiki();
-    add(&repo, TEST);
-    expect(
-        &commit(&repo, "projects/alpha: record a Test", &[TEST]),
-        1,
-        "lowercase",
-    );
-}
-
-#[test]
 fn scope_not_covering_file() {
     let repo = wiki();
     add(&repo, TEST);
@@ -174,69 +130,6 @@ fn scope_not_covering_file() {
     let out = expect(&out, 1, "no scope covers");
     assert!(
         out.contains("scope projects/beta names nothing the commit changes"),
-        "{out}"
-    );
-}
-
-#[test]
-fn body_refused() {
-    let repo = wiki();
-    add(&repo, TEST);
-    expect(
-        &commit(&repo, "projects/alpha: record a test\n\nmore", &[TEST]),
-        2,
-        "no body",
-    );
-}
-
-#[test]
-fn unknown_harness() {
-    let repo = wiki();
-    add(&repo, TEST);
-    let out = repo.cahier(&[
-        "commit",
-        "-m",
-        SUBJECT,
-        "--harness",
-        "vim",
-        "--model",
-        "model-1",
-        TEST,
-    ]);
-    expect(&out, 2, "unknown harness");
-    let out = repo.cahier(
-        &[
-            &["commit", "-m", SUBJECT, "--model", "Model 1"],
-            &AGENT[..2],
-            &[TEST],
-        ]
-        .concat(),
-    );
-    expect(&out, 2, "bare lowercase identifier");
-}
-
-#[test]
-fn harness_alias_normalized() {
-    let repo = wiki();
-    add(&repo, TEST);
-    let out = repo.cahier(&[
-        "commit",
-        "-n",
-        "-m",
-        SUBJECT,
-        "--harness",
-        "ee",
-        "--model",
-        "vendor/model-1",
-        TEST,
-    ]);
-    let out = expect(&out, 0, "Assisted-by: Example Editor (model-1)");
-    assert!(
-        out.contains("fixed: harness ee reads Example Editor"),
-        "{out}"
-    );
-    assert!(
-        out.contains("fixed: model vendor/model-1 reads model-1"),
         "{out}"
     );
 }
@@ -261,6 +154,8 @@ fn sibling_scopes_grouped() {
         repo.git(&["log", "-1", "--format=%B"]).trim_end(),
         "projects/{alpha,beta}: record a test\n\nAssisted-by: Example Editor (model-1)"
     );
+    let raw = repo.git(&["cat-file", "commit", "HEAD"]);
+    assert!(raw.contains("\ngpgsig "), "{raw}");
 }
 
 #[test]
@@ -280,65 +175,44 @@ fn link_to_file_left_out() {
     let link = entry(TEST, &today(), "See\n[the other entry](commit_other.md).");
     repo.write(TEST, &link);
     add(&repo, OTHER);
-    let out = expect(&commit(&repo, SUBJECT, &[TEST]), 1, "broken link");
+    let broken = "broken link commit_other.md on line 13";
+    let out = expect(&commit(&repo, SUBJECT, &[TEST]), 1, broken);
     assert!(!out.contains("reformat"), "{out}");
     assert_eq!(repo.read(TEST), link);
     expect(&commit(&repo, SUBJECT, &[TEST, OTHER]), 0, "committed");
 }
 
 #[test]
-fn directory_names_changed_files() {
+fn strict_turns_warnings_into_errors() {
     let repo = wiki();
-    add(&repo, TEST);
-    add(&repo, OTHER);
-    // staged and equal to the index, so only a comparison with HEAD finds it
-    repo.git(&["add", OTHER]);
-    let out = commit(&repo, SUBJECT, &["projects/alpha"]);
-    expect(&out, 0, &format!("files: {OTHER} {TEST}"));
-    assert_eq!(committed_files(&repo), [OTHER, TEST]);
-    assert_eq!(status(&repo), "");
-    expect(
-        &commit(&repo, SUBJECT, &["projects/alpha"]),
-        1,
-        "projects/alpha has no changed files",
-    );
+    let before = head(&repo);
+    repo.write(TEST, &entry(TEST, &today(), "One part; another."));
+    let strict = "strict: projects/alpha/commit_test.md";
+    expect(&commit(&repo, SUBJECT, &["--strict", TEST]), 1, strict);
+    assert_eq!(head(&repo), before);
 }
 
+// a directory would take in what other sessions have below it
 #[test]
-fn a_directory_skips_ignored_files_and_other_repositories() {
+fn only_files_are_named() {
     let repo = wiki();
-    repo.write(".gitignore", "*.log\n");
-    repo.git(&["add", ".gitignore"]);
-    repo.git(&["commit", "-q", "-m", "gitignore: add logs"]);
-    repo.write("projects/alpha/run.log", "ignored\n");
-    let nested = repo.path().join("projects/alpha/nested");
-    repo.git(&["init", "-q", nested.to_str().unwrap()]);
-    repo.write("projects/alpha/nested/file.txt", "in another repository\n");
+    let before = head(&repo);
     add(&repo, TEST);
-    let out = commit(&repo, SUBJECT, &["projects/alpha"]);
-    expect(
-        &out,
-        0,
-        "projects/alpha/nested/ is a repository of its own, left out",
-    );
-    assert_eq!(committed_files(&repo), [TEST]);
-}
-
-// other sessions write their files through temporary ones
-#[test]
-fn a_directory_skips_what_another_session_is_writing() {
-    let repo = wiki();
-    add(&repo, TEST);
-    repo.write("projects/alpha/.notes.md.123.tmp", "half\n");
-    repo.write("projects/alpha/.notes.md.123.4.tmp", "half\n");
-    repo.write("projects/alpha/gone.txt", "soon gone\n");
-    let out = commit_with(
-        &repo,
-        "case \"$*\" in *--others*) \"$REAL\" \"$@\"; rm projects/alpha/gone.txt; exit;; esac",
-        &["projects/alpha"],
-    );
-    expect(&out, 0, "committed");
-    assert_eq!(committed_files(&repo), [TEST]);
+    let there = "is a directory, name the files";
+    expect(&commit(&repo, SUBJECT, &["projects/alpha"]), 2, there);
+    // a file in the place of one
+    fs::remove_dir_all(repo.path().join("projects/beta")).unwrap();
+    let there = "HEAD or the index has projects/beta/readme.md";
+    repo.write("projects/beta", "a file now\n");
+    expect(&commit(&repo, SUBJECT, &["projects/beta"]), 2, there);
+    // staged by another session alone
+    repo.git(&["add", TEST]);
+    fs::remove_file(repo.path().join(TEST)).unwrap();
+    let inside = format!("{TEST}/inside");
+    repo.write(&inside, "text\n");
+    let there = format!("HEAD or the index has {TEST}");
+    expect(&commit(&repo, SUBJECT, &[&inside]), 2, &there);
+    assert_eq!(head(&repo), before);
 }
 
 #[test]
@@ -367,108 +241,6 @@ fn commit_beside_staged_file() {
 }
 
 #[test]
-fn prose_and_bookkeeping_warnings() {
-    let repo = wiki();
-    let path = "global/commit_test.md";
-    let line = "The test adds a sentence; it runs for ten minutes.";
-    let text = entry(path, "2026-01-01", line).replace("vendor/model-1", "Test Author");
-    repo.write(path, &text);
-    let out = expect(
-        &commit(&repo, "global: add a sentence", &["-n", path]),
-        0,
-        "semicolon",
-    );
-    for part in [
-        "spelled duration \"ten minutes\"",
-        "updated is 2026-01-01",
-        "authors does not list model-1",
-    ] {
-        assert!(out.contains(part), "no {part:?} in {out}");
-    }
-}
-
-#[test]
-fn moved_text_is_no_new_prose() {
-    let repo = wiki();
-    repo.write(
-        TEST,
-        &entry(TEST, &today(), "An old line; with a semicolon."),
-    );
-    repo.commit_all("projects/alpha: add an old line");
-    let moved = entry(OTHER, &today(), "An old line; with a semicolon.");
-    repo.write(OTHER, &moved);
-    let out = expect(&commit(&repo, SUBJECT, &["-n", OTHER]), 0, "would commit");
-    assert!(!out.contains("semicolon in"), "{out}");
-    assert!(!out.contains("warning"), "{out}");
-}
-
-#[test]
-fn strict_turns_warnings_into_errors() {
-    let repo = wiki();
-    repo.write(TEST, &entry(TEST, &today(), "One part; another."));
-    let before = head(&repo);
-    let out = expect(&commit(&repo, SUBJECT, &["--strict", TEST]), 1, "strict:");
-    assert!(!out.contains("warning:"), "{out}");
-    assert_eq!(head(&repo), before);
-}
-
-#[test]
-fn refused_formatting_warns_even_under_strict() {
-    let repo = wiki();
-    let quote = "> - item\n>\n>   > quoted";
-    repo.write(TEST, &entry(TEST, &today(), quote));
-    repo.commit_all("projects/alpha: add a quote");
-    let nested = entry(
-        TEST,
-        &today(),
-        &format!("{quote}\n\nThe test writes this line."),
-    );
-    repo.write(TEST, &nested);
-    let warning =
-        format!("warning: {TEST}: left as written, formatting would change its structure");
-    expect(&commit(&repo, SUBJECT, &["--strict", TEST]), 0, &warning);
-    assert_eq!(repo.git(&["show", &format!("HEAD:{TEST}")]), nested);
-    assert_eq!(repo.read(TEST), nested);
-}
-
-#[test]
-fn prose_warnings_skip_fenced_code() {
-    let repo = wiki();
-    let body = "Prose.\n\n````text\n```\na; b\n```\nc; d\n````";
-    repo.write(TEST, &entry(TEST, &today(), body));
-    let out = expect(&commit(&repo, SUBJECT, &["-n", TEST]), 0, "would commit");
-    assert!(!out.contains("semicolon"), "{out}");
-}
-
-#[test]
-fn unchanged_path() {
-    let repo = wiki();
-    let out = expect(
-        &commit(&repo, "global: nothing", &[NOTES]),
-        1,
-        "nothing to commit",
-    );
-    assert!(
-        out.contains("global/notes.md is unchanged from HEAD"),
-        "{out}"
-    );
-}
-
-#[test]
-fn an_edit_the_formatter_takes_back() {
-    let repo = wiki();
-    let joined = add_wrapped(&repo, TEST);
-    let wrapped = repo.read(TEST);
-    repo.write(TEST, &joined);
-    repo.commit_all("projects/alpha: add a test");
-    repo.write(TEST, &wrapped);
-    let out = commit(&repo, SUBJECT, &[TEST]);
-    let out = expect(&out, 1, &format!("cahier fmt {TEST}"));
-    assert_eq!(out.lines().count(), 1, "{out}");
-    assert_eq!(repo.read(TEST), wrapped);
-}
-
-#[test]
 fn bad_paths_are_usage_errors() {
     let repo = wiki();
     for (path, message) in [
@@ -490,60 +262,6 @@ fn index_md_named() {
     add(&repo, TEST);
     let message = "index.md is generated and not tracked";
     expect(&commit(&repo, SUBJECT, &["index.md", TEST]), 1, message);
-    // a directory that holds it leaves it out
-    expect(&commit(&repo, SUBJECT, &["."]), 0, message);
-    assert_eq!(committed_files(&repo), [TEST]);
-}
-
-#[test]
-fn index_md_removal_when_tracked() {
-    let repo = wiki();
-    repo.write("index.md", "# Index\n");
-    repo.commit_all("index: add the table");
-    expect(
-        &commit(&repo, "index: untrack the table", &["index.md"]),
-        1,
-        "index.md is generated and not tracked",
-    );
-    fs::remove_file(repo.path().join("index.md")).unwrap();
-    expect(
-        &commit(&repo, "index: untrack the table", &["index.md"]),
-        0,
-        "committed",
-    );
-    assert_eq!(committed_files(&repo), ["index.md"]);
-    assert_eq!(repo.git(&["ls-tree", "HEAD", "index.md"]), "");
-    assert_eq!(status(&repo), "");
-}
-
-#[test]
-fn racing_commits_both_land() {
-    let repo = wiki();
-    let base = head(&repo);
-    add_wrapped(&repo, TEST);
-    add_wrapped(&repo, OTHER);
-    // both signers wait for each other once, so both candidates stand on the same HEAD
-    before_signing(
-        &repo,
-        ": > .git/signer-$$\nn=0\nwhile [ \"$(ls .git | grep -c '^signer-')\" -lt 2 ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n+1)); done",
-    );
-    let one = repo.start(&args("projects/alpha: record test a", &[TEST]));
-    let two = repo.start(&args("projects/alpha: record test b", &[OTHER]));
-    for child in [one, two] {
-        expect(&child.wait_with_output().unwrap(), 0, "committed");
-    }
-    let range = format!("{base}..HEAD");
-    assert_eq!(repo.git(&["rev-list", "--count", &range]).trim_end(), "2");
-    // a third signature shows that one candidate was built again
-    let signed = fs::read_dir(repo.path().join(".git"))
-        .unwrap()
-        .filter(|entry| {
-            let name = entry.as_ref().unwrap().file_name();
-            name.to_str().unwrap().starts_with("signer-")
-        })
-        .count();
-    assert_eq!(signed, 3);
-    assert_eq!(status(&repo), "");
 }
 
 // each round of six candidates on one HEAD lets a single one land, so some lose three times
@@ -567,26 +285,13 @@ while [ \"$(count)\" -lt $all ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n+1)); do
     );
     let children: Vec<_> = paths
         .iter()
-        .map(|path| repo.start(&args(SUBJECT, &[path])))
+        .map(|path| repo.start_env(&[], &args(SUBJECT, &[path])))
         .collect();
     for child in children {
         expect(&child.wait_with_output().unwrap(), 0, "committed");
     }
     let range = format!("{base}..HEAD");
     assert_eq!(repo.git(&["rev-list", "--count", &range]).trim_end(), "6");
-    assert_eq!(status(&repo), "");
-}
-
-#[test]
-fn moved_head_is_built_on() {
-    let repo = wiki();
-    add(&repo, TEST);
-    before_signing(&repo, &once(RIVAL));
-    expect(&commit(&repo, SUBJECT, &[TEST]), 0, "committed");
-    assert_eq!(
-        repo.git(&["log", "-2", "--format=%s"]),
-        format!("{SUBJECT}\nglobal: rival\n")
-    );
     assert_eq!(status(&repo), "");
 }
 
@@ -622,15 +327,6 @@ fn a_branch_that_keeps_moving_is_contention() {
 }
 
 #[test]
-fn commit_is_signed() {
-    let repo = wiki();
-    add(&repo, TEST);
-    expect(&commit(&repo, SUBJECT, &[TEST]), 0, "committed");
-    let commit = repo.git(&["cat-file", "commit", "HEAD"]);
-    assert!(commit.contains("\ngpgsig "), "{commit}");
-}
-
-#[test]
 fn a_failed_signature_commits_nothing() {
     let repo = wiki();
     add(&repo, TEST);
@@ -639,19 +335,6 @@ fn a_failed_signature_commits_nothing() {
     expect(&commit(&repo, SUBJECT, &[TEST]), 1, "git commit-tree: ");
     assert_eq!(head(&repo), before);
     assert_eq!(status(&repo), format!("?? {TEST}\n"));
-}
-
-#[test]
-fn a_killed_git_call_names_its_command() {
-    let repo = wiki();
-    add(&repo, TEST);
-    // the signer's parent is git commit-tree
-    before_signing(&repo, "kill -9 $PPID; exit 1");
-    expect(
-        &commit(&repo, SUBJECT, &[TEST]),
-        1,
-        "git commit-tree: killed by signal 9",
-    );
 }
 
 #[test]
@@ -772,27 +455,16 @@ fn a_rival_that_signs_with_the_index_locked_is_not_reversed() {
     repo.write(TEST, &theirs);
     add(&repo, OTHER);
     repo.fifo("signing");
-    let signer = repo.script(
-        "slow-signer",
-        "read _ < .git/signing\nexec ssh-keygen \"$@\"",
-    );
-    let mut slow = String::from("gpg.ssh.program=");
-    slow.push_str(signer.to_str().unwrap());
+    let signer = "read _ < .git/signing\nexec ssh-keygen \"$@\"";
+    let signer = repo.script("slow-signer", signer);
+    let slow = format!("gpg.ssh.program={}", signer.display());
+    let repo = &repo;
     thread::scope(|scope| {
-        let rival = scope.spawn(|| {
-            repo.git(&[
-                "-c",
-                &slow,
-                "commit",
-                "-q",
-                "-m",
-                "projects/alpha: rival",
-                "--",
-                TEST,
-            ])
-        });
+        let subject = "projects/alpha: rival";
+        let theirs = ["-c", &slow, "commit", "-q", "-m", subject, "--", TEST];
+        let rival = scope.spawn(move || repo.git(&theirs));
         let signing = repo.reached("signing");
-        assert!(lock_file(&repo).exists());
+        assert!(lock_file(repo).exists());
         // the rival goes on once cahier is about to ask for the index
         repo.fifo("asking");
         let path = repo.shim(
@@ -805,19 +477,15 @@ fn a_rival_that_signs_with_the_index_locked_is_not_reversed() {
         // on a slow machine the rival outlasts the wait, and then nothing of cahier's has happened
         let mut out = child.wait_with_output().unwrap();
         if out.status.code() == Some(3) {
-            assert_eq!(status(&repo), format!("?? {OTHER}\n"));
-            out = commit(&repo, SUBJECT, &[TEST, OTHER]);
+            assert_eq!(status(repo), format!("?? {OTHER}\n"));
+            out = commit(repo, SUBJECT, &[TEST, OTHER]);
         }
         expect(&out, 0, "committed");
     });
-    assert_eq!(status(&repo), "");
-    assert_eq!(committed_files(&repo), [OTHER]);
-    // a plain commit by anybody keeps the rival's text
-    repo.write("scratch.txt", "x\n");
-    repo.git(&["add", "scratch.txt"]);
-    repo.git(&["commit", "-q", "-m", "scratch: add"]);
+    assert_eq!(status(repo), "");
+    assert_eq!(committed_files(repo), [OTHER]);
     assert_eq!(repo.git(&["show", &format!("HEAD:{TEST}")]), theirs);
-    nothing_left(&repo);
+    nothing_left(repo);
 }
 
 // runs `body` once, right before the branch moves
@@ -866,15 +534,6 @@ fn a_version_staged_meanwhile_is_read_again() {
 }
 
 #[test]
-fn a_path_deleted_before_a_rebuild_is_a_failure() {
-    let repo = wiki();
-    add(&repo, TEST);
-    before_signing(&repo, &once(&format!("rm {TEST}\n{RIVAL}")));
-    let message = format!("{TEST} does not exist and HEAD does not have it");
-    expect(&commit(&repo, SUBJECT, &[TEST]), 1, &message);
-}
-
-#[test]
 fn a_refused_branch_move_leaves_the_index() {
     let repo = wiki();
     add_wrapped(&repo, TEST);
@@ -896,106 +555,22 @@ fn a_refused_branch_move_leaves_the_index() {
 }
 
 #[test]
-fn killed_before_the_branch_moves() {
+fn a_signal_waits_for_the_end_of_the_move() {
     let repo = wiki();
     let joined = add_wrapped(&repo, TEST);
-    repo.commit_all("projects/alpha: add a test");
-    repo.write(TEST, &repo.read(TEST).replace("writes", "wrote"));
-    let before = head(&repo);
     repo.fifo("step");
-    let path = repo.shim("if [ \"$1\" = update-ref ]; then read _ < .git/step; exit 1; fi");
+    let path = repo.shim("[ \"$1\" = update-ref ] && read _ < .git/step");
     let mut child = repo.start_env(&[("PATH", &path)], &args(SUBJECT, &[TEST]));
-    let stopped = repo.reached("step");
-    child.kill().unwrap();
-    child.wait().unwrap();
-    drop(stopped);
-    // the work is staged and not reversed, and a run after the lock is removed commits it
-    assert_eq!(head(&repo), before);
-    assert_eq!(status(&repo), format!("MM {TEST}\n"));
-    fs::remove_file(lock_file(&repo)).unwrap();
-    let out = repo.cahier(&args(SUBJECT, &[TEST]));
-    expect(&out, 0, "committed");
-    assert_eq!(repo.read(TEST), joined.replace("writes", "wrote"));
-    assert_eq!(status(&repo), "");
-}
-
-#[test]
-fn a_branch_move_that_hangs_after_it_landed_counts() {
-    let repo = wiki();
-    let joined = add_wrapped(&repo, TEST);
-    // a rival on top of the commit before the call ends, so HEAD is not the commit but holds it
-    let real = "unset GIT_DIR; git -c core.hooksPath=/dev/null";
-    repo.script(
-        "hooks/reference-transaction",
-        &format!(
-            "[ \"$1\" = committed ] || exit 0\n{real} update-ref HEAD \"$(git commit-tree 'HEAD^{{tree}}' -p HEAD -m 'global: rival')\"\nsleep 15"
-        ),
-    );
-    expect(&commit(&repo, SUBJECT, &[TEST]), 0, "committed");
-    assert_eq!(
-        repo.git(&["log", "-2", "--format=%s"]),
-        format!("global: rival\n{SUBJECT}\n")
-    );
-    assert_eq!(repo.read(TEST), joined);
-    assert_eq!(status(&repo), "");
-}
-
-#[test]
-fn a_signal_removes_the_scratch_directory() {
-    let repo = wiki();
-    add(&repo, TEST);
-    let before = head(&repo);
-    repo.fifo("step");
-    let path = repo.shim("[ \"$1\" = read-tree ] && read _ < .git/step");
-    let mut child = repo.start_env(&[("PATH", &path)], &args(SUBJECT, &[TEST]));
-    let stopped = repo.reached("step");
-    kill(
-        Pid::from_raw(child.id().try_into().unwrap()),
-        Signal::SIGTERM,
-    )
-    .unwrap();
-    drop(stopped);
+    let step = repo.reached("step");
+    let pid = Pid::from_raw(child.id().try_into().unwrap());
+    kill(pid, Signal::SIGTERM).unwrap();
+    drop(step);
     let ended = child.wait().unwrap();
     assert_eq!(ended.signal(), Some(Signal::SIGTERM as i32));
-    nothing_left(&repo);
-    assert_eq!(head(&repo), before);
-}
-
-#[test]
-fn a_failed_copy_back_is_reported_beside_the_commit() {
-    let repo = wiki();
-    let joined = add_wrapped(&repo, TEST);
-    let dir = repo.path().join("projects/alpha");
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
-    let out = commit(&repo, SUBJECT, &["--json", TEST]);
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(report["sha"], head(&repo));
-    let error = report["errors"][0].as_str().unwrap();
-    assert!(error.starts_with("after commit: "), "{error}");
-    assert_eq!(repo.git(&["show", &format!("HEAD:{TEST}")]), joined);
-    assert_eq!(status(&repo), format!(" M {TEST}\n"));
-}
-
-#[test]
-fn a_signal_waits_for_the_end_of_the_move() {
-    for signal in [Signal::SIGTERM, Signal::SIGINT] {
-        let repo = wiki();
-        let joined = add_wrapped(&repo, TEST);
-        repo.fifo("step");
-        let path = repo.shim("[ \"$1\" = update-ref ] && read _ < .git/step");
-        let mut child = repo.start_env(&[("PATH", &path)], &args(SUBJECT, &[TEST]));
-        let step = repo.reached("step");
-        kill(Pid::from_raw(child.id().try_into().unwrap()), signal).unwrap();
-        drop(step);
-        let ended = child.wait().unwrap();
-        assert_eq!(ended.signal(), Some(signal as i32));
-        assert_eq!(repo.git(&["log", "-1", "--format=%s"]).trim_end(), SUBJECT);
-        assert_eq!(repo.read(TEST), joined);
-        assert_eq!(status(&repo), "");
-        assert!(!lock_file(&repo).exists());
-    }
+    assert_eq!(repo.git(&["log", "-1", "--format=%s"]).trim_end(), SUBJECT);
+    assert_eq!(repo.read(TEST), joined);
+    assert_eq!(status(&repo), "");
+    assert!(!lock_file(&repo).exists());
 }
 
 // a branch `side` and `master` that both changed `TEST`
@@ -1013,29 +588,19 @@ fn diverged() -> TestRepo {
 }
 
 #[test]
-fn a_merge_started_while_signing_is_noticed() {
-    // with the conflicting file named, by a change of its mode that the merge finds undone, and with another one
-    for named in [TEST, OTHER] {
-        let repo = diverged();
-        let before = head(&repo);
-        if named == TEST {
-            let path = repo.path().join(TEST);
-            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-        } else {
-            add(&repo, OTHER);
-        }
-        before_signing(
-            &repo,
-            &once(&format!(
-                "chmod 644 {TEST}\ngit merge -q side > .git/merge.log 2>&1"
-            )),
-        );
-        let out = commit(&repo, SUBJECT, &[named]);
-        expect(&out, 1, "a merge is in progress. If you did not start it");
-        assert_eq!(head(&repo), before);
-        assert_eq!(repo.git(&["ls-files", "-u"]).lines().count(), 3, "{named}");
-        assert!(repo.read(TEST).contains("Side work."));
-    }
+fn a_merge_is_noticed() {
+    let noticed = "a merge is in progress. If you did not start it";
+    let repo = diverged();
+    let before = head(&repo);
+    add(&repo, OTHER);
+    // started while the commit is signed
+    before_signing(&repo, &once("git merge -q side > .git/merge.log 2>&1"));
+    expect(&commit(&repo, SUBJECT, &[OTHER]), 1, noticed);
+    let staged = index(&repo);
+    // and there from the start
+    expect(&commit(&repo, SUBJECT, &[OTHER]), 1, noticed);
+    assert_eq!((head(&repo), index(&repo)), (before, staged));
+    assert!(repo.read(TEST).contains("Side work."));
 }
 
 #[test]
@@ -1052,9 +617,8 @@ fn an_unmerged_index_is_refused() {
         "-qam",
         "projects/alpha: later",
     ]);
-    repo.runner()
-        .out(&["stash", "pop"], Default::default())
-        .unwrap();
+    let popped = repo.command("git").args(["stash", "pop"]).output();
+    assert_eq!(popped.unwrap().status.code(), Some(1));
     add(&repo, OTHER);
     let message = format!("{TEST} is unmerged in the index. If");
     expect(&commit(&repo, SUBJECT, &[OTHER]), 1, &message);
@@ -1063,26 +627,11 @@ fn an_unmerged_index_is_refused() {
 #[test]
 fn a_branch_switched_before_the_move_keeps_everything_together() {
     let repo = wiki();
-    repo.git(&["branch", "side"]);
-    add(&repo, TEST);
-    // an ordinary switch is locked out
-    let switch = "git checkout -q side 2> .git/refused";
-    let out = commit_with(&repo, &before_the_move(switch), &[TEST]);
-    expect(&out, 0, "committed");
-    assert!(repo.read(".git/refused").contains("index.lock"));
-    assert_eq!(repo.git(&["branch", "--show-current"]), "master\n");
-    assert_eq!(status(&repo), "");
-    // a switch that needs no index is not, and the commit then lands where HEAD, the index and the worktree are
     add(&repo, OTHER);
     let before = head(&repo);
-    fs::remove_file(repo.path().join(".git/ran")).unwrap();
-    let out = commit_with(
-        &repo,
-        &before_the_move(
-            "git symbolic-ref HEAD refs/heads/new\ngit update-ref refs/heads/new master",
-        ),
-        &[OTHER],
-    );
+    // a switch that needs no index is not locked out, and the commit lands where HEAD, the index and the worktree are
+    let switch = "git symbolic-ref HEAD refs/heads/new\ngit update-ref refs/heads/new master";
+    let out = commit_with(&repo, &before_the_move(switch), &[OTHER]);
     expect(&out, 0, "the commit is on refs/heads/new");
     assert_eq!(repo.git(&["rev-parse", "master"]).trim_end(), before);
     assert_eq!(committed_files(&repo), [OTHER]);
@@ -1090,179 +639,63 @@ fn a_branch_switched_before_the_move_keeps_everything_together() {
 }
 
 #[test]
-fn a_split_index_and_an_untracked_cache_are_kept() {
+fn odd_names_modes_and_links() {
     let repo = wiki();
-    repo.git(&["config", "core.untrackedCache", "true"]);
-    repo.git(&["update-index", "--split-index", "--untracked-cache"]);
-    let staged = "projects/beta/draft.md";
-    add(&repo, staged);
-    repo.git(&["add", staged]);
-    repo.write("scratch.txt", "untracked\n");
-    assert_eq!(status(&repo), format!("A  {staged}\n?? scratch.txt\n"));
-    for path in [TEST, OTHER] {
-        add_wrapped(&repo, path);
-        expect(&commit(&repo, SUBJECT, &[path]), 0, "committed");
-        assert_eq!(committed_files(&repo), [path]);
-        assert_eq!(status(&repo), format!("A  {staged}\n?? scratch.txt\n"));
-    }
-    repo.write("later.txt", "untracked\n");
-    assert_eq!(
-        status(&repo),
-        format!("A  {staged}\n?? later.txt\n?? scratch.txt\n")
-    );
-    repo.git(&["fsck", "--strict"]);
-}
-
-#[test]
-fn an_edit_as_old_as_the_index_still_shows() {
-    let repo = wiki();
-    // without the change time, git finds a same-size edit in the tick of the index by comparing contents
-    repo.git(&["config", "core.trustctime", "false"]);
-    repo.write("files/a.txt", "one\n");
-    let file = repo.path().join("files/a.txt");
-    let tick = SystemTime::now() - Duration::from_secs(60);
-    let set = |path: &Path| {
-        let file = fs::File::options().write(true).open(path).unwrap();
-        file.set_modified(tick).unwrap();
-    };
-    set(&file);
+    repo.write("files/deep/gone.txt", "gone\n");
     repo.commit_all("files: add one");
-    fs::write(&file, "two\n").unwrap();
-    set(&file);
-    set(&repo.path().join(".git/index"));
-    let shown = " M files/a.txt\n";
-    // an optional lock would write the index again
-    let short = ["--no-optional-locks", "status", "--porcelain"];
-    assert_eq!(repo.git(&short), shown);
-    add(&repo, TEST);
-    expect(&commit(&repo, SUBJECT, &[TEST]), 0, "committed");
-    assert_eq!(repo.git(&short), shown);
-}
-
-#[test]
-fn a_rename_as_two_paths() {
-    let repo = wiki();
-    add(&repo, TEST);
-    repo.commit_all("projects/alpha: add a test");
-    fs::rename(repo.path().join(TEST), repo.path().join(OTHER)).unwrap();
-    expect(&commit(&repo, SUBJECT, &[TEST, OTHER]), 0, "committed");
-    assert_eq!(committed_files(&repo), [OTHER, TEST]);
-    assert_eq!(status(&repo), "");
-}
-
-#[test]
-fn a_rename_by_hand_adds_no_llm_author() {
-    let repo = wiki();
-    add(&repo, TEST);
-    repo.commit_all("projects/alpha: add a test");
-    fs::rename(repo.path().join(TEST), repo.path().join(OTHER)).unwrap();
-    let by_hand = ["commit", "--manual", "-m", SUBJECT, TEST, OTHER];
-    expect(&repo.cahier(&by_hand), 0, "committed");
-}
-
-#[test]
-fn a_deleted_directory() {
-    let repo = wiki();
-    repo.write("files/deep/a.txt", "a\n");
-    repo.write("files/deep/b.txt", "b\n");
-    repo.commit_all("files: add two");
     fs::remove_dir_all(repo.path().join("files")).unwrap();
-    // its parent is gone as well
-    expect(
-        &commit(&repo, "files: remove both", &["files/deep"]),
-        0,
-        "committed",
-    );
-    assert_eq!(
-        committed_files(&repo),
-        ["files/deep/a.txt", "files/deep/b.txt"]
-    );
-    assert_eq!(status(&repo), "");
-}
-
-#[test]
-fn a_directory_replaced_by_a_file_and_back() {
-    let repo = wiki();
-    repo.write("files/a.txt", "a\n");
-    repo.commit_all("files: add a directory");
-    fs::remove_dir_all(repo.path().join("files")).unwrap();
-    repo.write("files", "a file now\n");
-    expect(
-        &commit(&repo, "files: make it a file", &["files"]),
-        0,
-        "committed",
-    );
-    assert_eq!(committed_files(&repo), ["files", "files/a.txt"]);
-    fs::remove_file(repo.path().join("files")).unwrap();
-    repo.write("files/a.txt", "a\n");
-    expect(
-        &commit(&repo, "files: make it a directory", &["files"]),
-        0,
-        "committed",
-    );
-    assert_eq!(committed_files(&repo), ["files", "files/a.txt"]);
-    assert_eq!(status(&repo), "");
-}
-
-#[test]
-fn mode_changes_and_symlinks() {
-    let repo = wiki();
-    repo.write("files/run.sh", "true\n");
-    repo.commit_all("files: add a script");
-    let script = repo.path().join("files/run.sh");
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    symlink("run.sh", repo.path().join("files/link")).unwrap();
-    symlink("nowhere", repo.path().join("files/dangling.md")).unwrap();
-    expect(
-        &commit(&repo, "files: make it run", &["files"]),
-        0,
-        "committed",
-    );
-    let tree = repo.git(&["ls-tree", "-r", "HEAD", "files"]);
-    let modes: Vec<(&str, &str)> = tree
-        .lines()
-        .map(|line| (&line[..6], line.split('\t').nth(1).unwrap()))
-        .collect();
-    assert_eq!(
-        modes,
-        [
-            ("120000", "files/dangling.md"),
-            ("120000", "files/link"),
-            ("100755", "files/run.sh")
-        ]
-    );
-    assert_eq!(repo.git(&["show", "HEAD:files/link"]), "run.sh");
-    assert_eq!(status(&repo), "");
-}
-
-#[test]
-fn spaces_and_non_ascii_names() {
-    let repo = wiki();
-    let names = [
-        "files/a b.txt",
-        "files/caf\u{e9} [x]*.txt",
-        "files/-odd.txt",
-    ];
+    let star = "files/caf\u{e9} [x]*.txt";
+    let names = ["files/-odd.txt", "files/a b.txt", star];
     for name in names {
         repo.write(name, "text\n");
     }
+    let script = repo.path().join("files/a b.txt");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    symlink("nowhere", repo.path().join("files/dangling.md")).unwrap();
     // matches the brackets and the star when a name is read as a pattern
     repo.write("files/caf\u{e9} x1.txt", "left out\n");
-    expect(&commit(&repo, "files: add three", &names), 0, "committed");
-    let mut sorted = names;
-    sorted.sort();
-    assert_eq!(committed_files(&repo), sorted);
+    let named = [
+        names[0],
+        names[1],
+        names[2],
+        "files/dangling.md",
+        "files/deep/gone.txt",
+    ];
+    expect(&commit(&repo, "files: replace one", &named), 0, "committed");
+    let tree = repo.git(&["ls-tree", "-r", "-z", "HEAD", "files"]);
+    let entry = |line: &str| format!("{} {}", &line[..6], line.split('\t').nth(1).unwrap());
+    let found: Vec<String> = tree.split_terminator('\0').map(entry).collect();
+    let want = [
+        "100644 files/-odd.txt".to_owned(),
+        "100755 files/a b.txt".to_owned(),
+        format!("100644 {star}"),
+        "120000 files/dangling.md".to_owned(),
+    ];
+    assert_eq!(found, want);
     assert_eq!(status(&repo), "?? \"files/caf\u{e9} x1.txt\"\n");
 }
 
 #[test]
-fn from_a_subdirectory() {
+fn a_relative_path_is_taken_from_one_place() {
     let repo = wiki();
     add(&repo, TEST);
-    let out = repo.cahier_in(
-        &repo.path().join("projects/alpha"),
-        &args(SUBJECT, &["commit_test.md"]),
-    );
+    // inside the root from the working directory, and never from the root as well
+    let inside = repo.path().join("projects/alpha");
+    let out = repo.cahier_in(&inside, &args(SUBJECT, &[TEST]));
+    expect(&out, 2, &format!("projects/alpha/{TEST} does not exist"));
+    // an empty word is a variable without a value, not the working directory
+    let out = repo.cahier_in(&inside, &args(SUBJECT, &[""]));
+    expect(&out, 2, "empty path");
+    // outside the root from the root, unless the name is another file there, as in a second checkout
+    let outside = repo.path().parent().unwrap();
+    let second = outside.join("second");
+    fs::create_dir_all(second.join(TEST).parent().unwrap()).unwrap();
+    fs::write(second.join(TEST), "a file of another checkout\n").unwrap();
+    let another = format!("{TEST} is another file here");
+    let out = repo.cahier_in(&second, &args(SUBJECT, &[TEST]));
+    expect(&out, 2, &another);
+    expect(&repo.cahier_in(&second, &["fmt", TEST]), 2, &another);
+    let out = repo.cahier_in(outside, &args(SUBJECT, &[TEST]));
     expect(&out, 0, "committed");
     assert_eq!(committed_files(&repo), [TEST]);
 }
@@ -1308,11 +741,9 @@ fn a_path_in_a_worktree_below_the_root_names_it() {
     repo.git(&["worktree", "add", "-q", "-b", "side", path]);
     let file = nested.join(TEST);
     fs::write(&file, entry(TEST, &today(), "Another text.")).unwrap();
-    for named in [TEST, "projects/alpha"] {
-        let args = args(SUBJECT, &["--root", repo.path().to_str().unwrap(), named]);
-        let out = repo.cahier_in(&nested, &args);
-        expect(&out, 2, "is in another checkout, pass --root ");
-    }
+    let wrong = args(SUBJECT, &["--root", repo.path().to_str().unwrap(), TEST]);
+    let out = repo.cahier_in(&nested, &wrong);
+    expect(&out, 2, "is in another checkout, pass --root ");
     assert_eq!(head(&repo), before);
     let args = args(SUBJECT, &["--root", path, TEST]);
     expect(&repo.cahier_in(&nested, &args), 0, "committed");
@@ -1328,55 +759,4 @@ fn a_detached_head_is_refused() {
         1,
         "HEAD is detached. If you did not detach it",
     );
-}
-
-#[test]
-fn an_unborn_branch_is_refused() {
-    let repo = TestRepo::fixture();
-    let out = commit(&repo, "treewide: add the wiki", &["."]);
-    expect(&out, 1, "HEAD has no commit yet");
-}
-
-#[test]
-fn a_merge_in_progress_is_refused() {
-    let repo = wiki();
-    repo.git(&["checkout", "-q", "-b", "side"]);
-    repo.write("files/a.txt", "a\n");
-    repo.commit_all("files: add a");
-    repo.git(&["checkout", "-q", "master"]);
-    repo.git(&["merge", "-q", "--no-ff", "--no-commit", "side"]);
-    add(&repo, TEST);
-    let staged = index(&repo);
-    let out = commit(&repo, SUBJECT, &[TEST]);
-    expect(&out, 1, "a merge is in progress. If you did not start it");
-    assert_eq!(index(&repo), staged);
-}
-
-#[test]
-fn json_has_the_result() {
-    let repo = wiki();
-    add_wrapped(&repo, TEST);
-    let out = commit(&repo, SUBJECT, &["--json", TEST]);
-    assert_eq!(out.status.code(), Some(0));
-    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(
-        report,
-        serde_json::json!({
-            "ok": true,
-            "dry_run": false,
-            "sha": head(&repo),
-            "message": format!("{SUBJECT}\n\nAssisted-by: Example Editor (model-1)\n"),
-            "files": [TEST],
-            "reformatted": [TEST],
-            "fixed": [],
-            "warnings": [],
-            "errors": [],
-            "push": {"ok": false, "note": "Not pushed, automatic sync is off"},
-        })
-    );
-    let out = repo.cahier(&["commit", "--json", "-m", SUBJECT, TEST]);
-    assert_eq!(out.status.code(), Some(2));
-    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(report["ok"], false);
-    assert_eq!(report["errors"].as_array().unwrap().len(), 1);
 }

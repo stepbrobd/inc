@@ -4,9 +4,10 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use super::list::{entries, print_page};
-use crate::cli::{TagsArgs, cahier, quote};
+use super::print_page;
+use crate::cli::TagsArgs;
 use crate::config::Config;
+use crate::entry::entries;
 use crate::exit::Exit;
 use crate::index;
 use crate::snapshot::Snapshot;
@@ -19,14 +20,15 @@ struct Count<'a> {
 
 /// Prints `count  tag` for every tag that starts with the prefix, most entries first, then by tag in byte order
 ///
-/// Every entry counts, whatever its status. The JSON output is one object per tag and line. A list
-/// past 16 KB is cut unless `--all` is given.
+/// Every entry counts, whatever its status. The JSON output is one object per tag and line. A list past 16 KB is
+/// cut unless `--all` is given.
 pub fn run(root: &Path, cfg: &Config, json: bool, args: &TagsArgs) -> anyhow::Result<Exit> {
     let entries = entries(&Snapshot::from_worktree(root, cfg)?, cfg)?;
-    let prefix = args.prefix.as_deref().unwrap_or_default();
+    // tags are lowercase
+    let prefix = args.prefix.as_deref().unwrap_or_default().to_lowercase();
     let counts: Vec<(&str, usize)> = index::tag_counts(&entries)
         .into_iter()
-        .filter(|(tag, _)| tag.starts_with(prefix))
+        .filter(|(tag, _)| tag.starts_with(&prefix))
         .collect();
     // the first count is the largest
     let width = counts.first().map_or(0, |(_, n)| n.to_string().len());
@@ -40,10 +42,8 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &TagsArgs) -> anyhow::Re
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let mut command = format!("{} tags", cahier());
-    if !prefix.is_empty() {
-        command.push_str(&format!(" {}", quote(prefix)));
-    }
+    let mut command = vec!["tags"];
+    command.extend(args.prefix.as_deref());
     print_page(&rows, "tags", &args.page, json, &command)?;
     Ok(Exit::Ok)
 }

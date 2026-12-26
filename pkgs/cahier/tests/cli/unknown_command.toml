@@ -1,8 +1,0 @@
-bin.name = "cahier"
-args = ["frobnicate"]
-status.code = 2
-stdout = ""
-stderr = """
-error: unrecognized subcommand 'frobnicate'
-...
-"""

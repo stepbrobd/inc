@@ -5,7 +5,7 @@ use std::path::Path;
 use super::{emit, emit_json};
 use crate::cli::SyncArgs;
 use crate::config::Config;
-use crate::exit::Exit;
+use crate::exit::{Exit, Usage};
 use crate::git::{BATCH_LIMIT, Git};
 use crate::sync::replay::{Take, Takes};
 use crate::sync::{self, LOCK_WAIT, Outcome, SyncOptions};
@@ -18,13 +18,8 @@ use crate::sync::{self, LOCK_WAIT, Outcome, SyncOptions};
 pub fn run(root: &Path, cfg: &Config, json: bool, args: &SyncArgs) -> anyhow::Result<Exit> {
     let git = Git::new(root);
     let read = |(path, file): &(String, _)| Take::read(&git, path, Option::as_deref(file));
-    let files = match args.takes.iter().map(read).collect() {
-        Ok(files) => files,
-        Err(err) => {
-            eprintln!("{err:#}");
-            return Ok(Exit::Usage);
-        }
-    };
+    let files = args.takes.iter().map(read).collect::<Result<_, _>>();
+    let files = files.map_err(|err| Usage(format!("{err:#}")))?;
     let opts = SyncOptions {
         network_timeout: BATCH_LIMIT,
         takes: args.onto.clone().map(|onto| Takes { onto, files }),

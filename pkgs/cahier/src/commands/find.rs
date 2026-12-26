@@ -1,6 +1,6 @@
 //! `cahier find`
 
-use std::fs;
+use std::env;
 use std::path::Path;
 
 use anyhow::Context;
@@ -8,24 +8,23 @@ use anyhow::Context;
 use super::{emit, emit_json};
 use crate::cli::FindArgs;
 use crate::config::Config;
-use crate::exit::Exit;
+use crate::exit::{Exit, Usage};
 use crate::render;
 use crate::search::SearchIndex;
-use crate::search::query::{FindQuery, StatusFilter};
-use crate::snapshot::{Target, below};
+use crate::search::query::FindQuery;
+use crate::snapshot::{no_entry, resolve_to_read};
 
 /// Prints the entries whose sections match the query best, one page of them
 ///
-/// The path of `--in` is a repository path, or a path from the working directory or an absolute one inside `root`. One
-/// that names no entry and no directory with entries is a usage error, as are an unknown project, kind, tag or status
-/// and a query without a searchable word. No match is a success.
+/// An `--in` that names no entry and no directory with entries is a usage error, as are an unknown project, kind, tag
+/// or status and a query without a searchable word. No match is a success.
 pub fn run(root: &Path, cfg: &Config, json: bool, args: &FindArgs) -> anyhow::Result<Exit> {
-    let within = match args.within.as_deref().map(|path| target(root, path)) {
+    let within = match &args.within {
         None => None,
-        Some(Ok(path)) => Some(path),
-        Some(Err(msg)) => {
-            eprintln!("{msg}");
-            return Ok(Exit::Usage);
+        Some(named) => {
+            let path = resolve_to_read(root, &env::current_dir()?, named)?;
+            let dir = if root.join(&path).is_dir() { "/" } else { "" };
+            Some(path + dir)
         }
     };
     let opened = SearchIndex::open(root, cfg)?;
@@ -35,54 +34,27 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &FindArgs) -> anyhow::Re
     let index = opened.index;
     // the root holds every entry
     let within = within.filter(|path| path != "/");
-    if let (Some(path), Some(named)) = (&within, &args.within)
+    if let Some(path) = &within
         && !index.holds(path)?
     {
-        let named = named.display();
-        if path.ends_with('/') {
-            eprintln!("{named} holds no entry");
-        } else {
-            eprintln!("{named} is not an entry");
-        }
-        return Ok(Exit::Usage);
+        return Err(no_entry(root, path));
     }
     let query = FindQuery {
         text: args.query.join(" "),
-        project: args.project.clone(),
-        kind: args.kind.clone(),
-        // tags are lowercase
-        tags: args.tags.iter().map(|tag| tag.to_lowercase()).collect(),
-        status: match args.status.as_deref() {
-            None => StatusFilter::Default,
-            Some("any") => StatusFilter::Any,
-            Some(status) => StatusFilter::Only(status.to_owned()),
-        },
+        filter: args.filter.clone(),
         within,
         offset: args.offset,
     };
-    if let Some(problem) = index.problem(&query, &cfg.schema)? {
-        eprintln!("{problem}");
-        return Ok(Exit::Usage);
+    args.filter.check(&cfg.schema, &index.names()?)?;
+    if let Some(problem) = index.problem(&query)? {
+        return Err(Usage(problem).into());
     }
-    let found = index.find(&query, &cfg.search).context("Cannot search")?;
+    let mut found = index.find(&query, &cfg.search).context("Cannot search")?;
+    let text = render::find_text(&mut found, &query, cfg.search.max_bytes);
     if json {
         emit_json(&found)?;
     } else {
-        emit(&render::find_text(&found, &query, cfg.search.max_bytes))?;
+        emit(&text)?;
     }
     Ok(Exit::Ok)
-}
-
-// the repository path that `named` names, with a `/` at the end of a directory, looked up in the root first
-fn target(root: &Path, named: &Path) -> Result<String, String> {
-    let root = fs::canonicalize(root)
-        .map_err(|err| format!("Cannot resolve the root {}: {err}", root.display()))?;
-    let in_root = root.join(named);
-    let path = if in_root.exists() { &in_root } else { named };
-    match below(&root, path)? {
-        Some(Target::File(path)) => Ok(path),
-        Some(Target::Dir(dir)) => Ok(format!("{dir}/")),
-        Some(Target::Missing(_)) => Err(format!("{} does not exist", named.display())),
-        None => Err(format!("{} is outside the root", named.display())),
-    }
 }

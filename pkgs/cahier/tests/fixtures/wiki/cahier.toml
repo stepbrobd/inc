@@ -94,9 +94,8 @@ automatic = false
 [search]
 boost = { title = 2.0, tags = 1.5, headings = 1.5, ident = 2.0, body = 1.0 }
 word_score = 6.0
-entries_per_page = 8
-sections_per_entry = 2
+entries_per_page = 12
 max_bytes = 6144
-snippet_chars = 300
+snippet_chars = 200
 section_bytes = 2048
 top_sections = 200

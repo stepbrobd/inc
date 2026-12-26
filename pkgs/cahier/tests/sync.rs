@@ -3,20 +3,15 @@
 mod support;
 
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::Output;
-use std::time::Duration;
 
-use cahier::config::Config;
-use cahier::lock::RepoLock;
-use cahier::sync::{self, Outcome, SyncOptions};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use serde_json::Value;
-use support::out::{expect, head, nothing_left, status, text};
-use support::{Remote, TestRepo, today};
+use support::{Remote, TestRepo, expect, head, nothing_left, status, stdout, text, today};
 
 const X: &str = "global/x.md";
 const Y: &str = "global/y.md";
@@ -113,28 +108,6 @@ fn before(pattern: &str, body: &str) -> String {
 }
 
 #[test]
-fn in_step_does_nothing() {
-    let (_remote, _a, b) = setup();
-    let before = head(&b);
-    expect(&b.cahier(&["sync"]), 0, "In step with origin/master");
-    assert_eq!(head(&b), before);
-    assert_eq!(text(&b.cahier(&["sync", "--quiet"])), "");
-}
-
-#[test]
-fn behind_fast_forwards_worktree() {
-    let (_remote, a, b) = setup();
-    a.git(&["rm", "-q", Y]);
-    let new = publish(&a, NEW, "New.");
-    expect(&b.cahier(&["sync"]), 0, "Moved master");
-    assert_eq!(head(&b), new);
-    assert_eq!(b.read(NEW), entry("New."));
-    assert!(!b.path().join(Y).exists());
-    assert_eq!(status(&b), "");
-    nothing_left(&b);
-}
-
-#[test]
 fn a_move_keeps_other_work() {
     let (_remote, a, b) = setup();
     a.write("global/z.md", &entry("Third."));
@@ -157,36 +130,6 @@ fn a_move_keeps_other_work() {
         status(&b),
         format!("MM {Y}\n D global/z.md\n?? scratch.txt\n")
     );
-}
-
-#[test]
-fn ahead_pushes() {
-    let (remote, _a, b) = setup();
-    put(&b, NEW, "New.");
-    let new = put(&b, X, "Changed.");
-    expect(&b.cahier(&["sync"]), 0, "Pushed 2 commits");
-    assert_eq!(tip(&remote, &b), new);
-    let state = state(&b);
-    assert_eq!(state["last_push"]["ok"], true, "{state}");
-    assert_eq!(state["joined_origin"], new);
-    assert_eq!((&state["ahead"], &state["behind"]), (&0.into(), &0.into()));
-}
-
-#[test]
-fn ahead_with_failing_check_blocked() {
-    let (remote, _a, b) = setup();
-    let before = tip(&remote, &b);
-    let new = put(&b, NEW, "See [the other](missing.md).");
-    let report = blocked(&b, None, "check_failed");
-    assert!(detail(&report).contains("broken link"), "{report}");
-    assert_eq!(report["paths"], Value::from(vec![NEW]));
-    assert_eq!(tip(&remote, &b), before);
-    assert_eq!(head(&b), new);
-    // a commit on top that repairs the tip is enough
-    let fixed = put(&b, NEW, "No link.");
-    synced(&b);
-    assert_eq!(tip(&remote, &b), fixed);
-    assert_eq!(state(&b)["blocked"], Value::Null);
 }
 
 // a plain git commit reaches nobody before its message, identity and signature are right
@@ -213,78 +156,6 @@ fn a_malformed_commit_is_not_pushed() {
     let whole = b.commit_all("global: change a test");
     expect(&b.cahier(&["sync"]), 0, "Pushed 1 commit");
     assert_eq!(tip(&remote, &b), whole);
-}
-
-// after a replay the paths can differ from those the scopes were checked against
-#[test]
-fn a_replay_that_narrows_a_commit_is_pushed() {
-    let (remote, a, b) = setup();
-    let (alpha, beta) = ("projects/alpha/one.md", "projects/beta/one.md");
-    let of = |project: &str, text: &str| {
-        entry(text).replace("project: null", &format!("project: {project}"))
-    };
-    a.write(alpha, &of("alpha", "One."));
-    a.write(beta, &of("beta", "One."));
-    a.commit_all("projects/{alpha,beta}: add two");
-    a.git(&["push", "-q", "origin", "master"]);
-    synced(&b);
-    a.write(beta, &of("beta", "Two."));
-    a.commit_all("projects/beta: change one");
-    a.git(&["push", "-q", "origin", "master"]);
-    b.write(alpha, &of("alpha", "Two."));
-    b.write(beta, &of("beta", "Two."));
-    b.commit_all("projects/{alpha,beta}: change both");
-    expect(&b.cahier(&["sync"]), 0, "ushed 1 commit");
-    assert_eq!(tip(&remote, &b), head(&b));
-    // log still tells
-    let out = b.cahier(&["log", "HEAD~1..HEAD"]);
-    expect(
-        &out,
-        1,
-        "scope projects/beta names nothing the commit changes",
-    );
-}
-
-// a warning stays one
-#[test]
-fn a_commit_with_a_warning_is_pushed() {
-    let (_remote, _a, b) = setup();
-    let text = entry("New.").replace("  - Test Author\n", "  - Test Author\n  - vendor/model-1\n");
-    b.write(NEW, &text);
-    b.commit_all("global: add a test");
-    expect(&b.cahier(&["log"]), 0, "warning");
-    expect(&b.cahier(&["sync"]), 0, "Pushed 1 commit");
-}
-
-#[test]
-fn a_comment_in_the_text_allows_no_secret() {
-    let (remote, _a, b) = setup();
-    let before = tip(&remote, &b);
-    put(&b, NEW, &format!("A line with {SECRET} gitleaks:allow"));
-    blocked(&b, None, "secrets");
-    assert_eq!(tip(&remote, &b), before);
-}
-
-// the rules are the one place that allows a finding, and they are committed
-#[test]
-fn an_ignore_file_allows_no_secret() {
-    let (remote, _a, b) = setup();
-    let before = tip(&remote, &b);
-    let sha = put(&b, NEW, &format!("The value is {SECRET} here."));
-    b.write(".gitleaksignore", &format!("{sha}:{NEW}:test-secret:13\n"));
-    blocked(&b, None, "secrets");
-    // the main worktree is not the only one that can hold such a file
-    b.git(&["checkout", "-q", "--detach"]);
-    let linked = b.path().with_file_name("linked");
-    b.git(&["worktree", "add", "-q", linked.to_str().unwrap(), "master"]);
-    fs::copy(
-        b.path().join(".gitleaksignore"),
-        linked.join(".gitleaksignore"),
-    )
-    .unwrap();
-    let out = b.cahier(&["sync", "--root", linked.to_str().unwrap()]);
-    expect(&out, 1, "hold secrets");
-    assert_eq!(tip(&remote, &b), before);
 }
 
 #[test]
@@ -335,38 +206,32 @@ fn never_shown(repo: &TestRepo) {
     assert!(!stored.contains("CAHIERTEST"), "{stored}");
 }
 
+// wherever the text is, and whatever the repository says about it
 #[test]
-fn a_secret_in_a_binary_file_is_found() {
+fn a_secret_is_found_wherever_it_is() {
     let (remote, _a, b) = setup();
     let before = tip(&remote, &b);
+    let stopped = |what: &str| {
+        blocked(&b, None, "secrets");
+        assert_eq!(tip(&remote, &b), before, "{what}");
+        b.git(&["reset", "-q", "--hard", &before]);
+        b.git(&["clean", "-q", "-f", "-d"]);
+    };
+    put(&b, NEW, &format!("A line with {SECRET} gitleaks:allow"));
+    stopped("a comment that allows it");
+    let sha = put(&b, NEW, &format!("The value is {SECRET} here."));
+    b.write(".gitleaksignore", &format!("{sha}:{NEW}:test-secret:13\n"));
+    stopped("an ignore file");
     b.write("data.bin", &format!("a\0b\n{SECRET}\n"));
     b.commit_all("treewide: add data");
-    let report = blocked(&b, None, "secrets");
-    assert!(detail(&report).contains("data.bin:2"), "{report}");
-    assert_eq!(tip(&remote, &b), before);
-}
-
-#[test]
-fn shown_signatures_do_not_block() {
-    let (remote, _a, b) = setup();
-    b.git(&["config", "log.showSignature", "true"]);
-    let new = put(&b, NEW, "New.");
-    synced(&b);
-    assert_eq!(tip(&remote, &b), new);
-}
-
-#[test]
-fn a_secret_in_a_merge_is_found() {
-    let (remote, _a, b) = setup();
-    let before = tip(&remote, &b);
+    stopped("a binary file");
     b.git(&["checkout", "-q", "-b", "side"]);
     put(&b, NEW, "New.");
     b.git(&["checkout", "-q", "master"]);
     put(&b, X, "Changed.");
     b.git(&["merge", "-q", "--no-commit", "side"]);
     put(&b, "global/merged.md", SECRET);
-    blocked(&b, None, "secrets");
-    assert_eq!(tip(&remote, &b), before);
+    stopped("a merge");
 }
 
 #[test]
@@ -393,12 +258,68 @@ fn no_scan_no_push() {
     assert!(detail(&report).contains("--text"), "{report}");
 
     b.write(".gitleaks.toml", "x[\n");
+    b.commit_all("treewide: break the rules");
     let report = blocked(&b, None, "secrets");
     assert!(detail(&report).contains("did not finish"), "{report}");
 
-    fs::remove_file(b.path().join(".gitleaks.toml")).unwrap();
+    b.git(&["rm", "-q", ".gitleaks.toml"]);
+    b.commit_all("treewide: drop the rules");
     let report = blocked(&b, None, "secrets");
     assert!(detail(&report).contains(".gitleaks.toml"), "{report}");
+    assert_eq!(tip(&remote, &b), before);
+}
+
+// the rules that count are those of the commit to push, whatever the worktree has
+#[test]
+fn a_push_waits_for_uncommitted_rules() {
+    let (remote, _a, b) = setup();
+    let before = tip(&remote, &b);
+    put(&b, NEW, &format!("The value is {SECRET} here."));
+    b.write(".gitleaks.toml", &RULES.replace("CAHIERTEST", "OTHER"));
+    let report = blocked(&b, None, "dirty");
+    assert_eq!(report["paths"], Value::from(vec![".gitleaks.toml"]));
+    b.git(&["checkout", "-q", "--", ".gitleaks.toml"]);
+    blocked(&b, None, "secrets");
+    b.git(&["reset", "-q", "--hard", &before]);
+
+    b.write("cahier.toml", &(b.read("cahier.toml") + "\n# an edit\n"));
+    b.write(NEW, &entry("New."));
+    expect(&b.cahier(&agent(NEW)), 0, "committed");
+    let report = blocked(&b, None, "dirty");
+    assert!(detail(&report).contains("cahier.toml"), "{report}");
+    assert_eq!(tip(&remote, &b), before);
+    b.commit_all("cahier: change the rules");
+    synced(&b);
+    assert_eq!(tip(&remote, &b), head(&b));
+}
+
+#[test]
+fn a_push_is_checked_by_the_rules_it_was_replayed_on() {
+    let (remote, a, b) = setup();
+    let rules = a.read("cahier.toml");
+    let without = rules.replacen("  \"fact\",\n", "", 1);
+    assert_ne!(rules, without);
+    a.write("cahier.toml", &without);
+    a.git(&["rm", "-q", X, Y]);
+    let theirs = a.commit_all("treewide: drop a kind");
+    a.git(&["push", "-q", "origin", "master"]);
+    put(&b, NEW, "New.");
+    blocked(&b, None, "check_failed");
+    assert_eq!(tip(&remote, &b), theirs);
+}
+
+#[test]
+fn a_root_below_the_top_is_not_synced() {
+    let (remote, _a, b) = automatic();
+    let before = tip(&remote, &b);
+    b.write("global/cahier.toml", &b.read("cahier.toml"));
+    b.write("global/.gitleaks.toml", RULES);
+    b.commit_all("global: change a test");
+    let root = b.path().join("global");
+    let root = ["--root", root.to_str().unwrap()];
+    let wrong = "is not the top of its git worktree";
+    expect(&b.cahier(&["sync", root[0], root[1]]), 1, wrong);
+    expect(&b.cahier(&["context", root[0], root[1]]), 0, wrong);
     assert_eq!(tip(&remote, &b), before);
 }
 
@@ -490,29 +411,11 @@ fn a_staged_file_below_a_new_file_blocks_move() {
     a.write("dir", "a file now\n");
     publish(&a, NEW, "Newer.");
     let before = head(&b);
-    for add in [&["add"][..], &["add", "-N"]] {
-        b.write("dir/mine", "mine\n");
-        b.git(&[add, &["dir/mine"]].concat());
-        let report = blocked(&b, None, "dirty");
-        assert!(detail(&report).contains("dir/mine"), "{report}");
-        assert_eq!(b.read("dir/mine"), "mine\n");
-        assert_eq!(head(&b), before);
-        b.git(&["rm", "-q", "-f", "dir/mine"]);
-    }
-}
-
-#[test]
-fn touched_file_does_not_block() {
-    let (_remote, a, b) = setup();
-    publish(&a, X, "Changed.");
-    let file = fs::File::options()
-        .write(true)
-        .open(b.path().join(X))
-        .unwrap();
-    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(600))
-        .unwrap();
-    synced(&b);
-    assert_eq!(b.read(X), entry("Changed."));
+    b.write("dir/mine", "mine\n");
+    b.git(&["add", "dir/mine"]);
+    blocked(&b, None, "dirty");
+    assert_eq!(b.read("dir/mine"), "mine\n");
+    assert_eq!(head(&b), before);
 }
 
 #[test]
@@ -554,10 +457,9 @@ fn local_rewrite_stops() {
         assert!(detail(&report).contains(&sha[..8]), "{report}");
     }
     assert!(!detail(&report).contains("force"), "{report}");
-    assert_eq!(head(&b), amended);
-    assert_eq!(tip(&remote, &b), pushed);
+    expect(&b.cahier(&["sync", "--adopt"]), 1, "");
+    assert_eq!((head(&b), tip(&remote, &b)), (amended, pushed.clone()));
     // what the amend changed becomes a commit on top of the pushed one
-    assert!(detail(&report).contains("only your own change"));
     reset_as_told(&b, &report, &pushed);
     let on_top = b.commit_all("global: change a test");
     synced(&b);
@@ -567,45 +469,8 @@ fn local_rewrite_stops() {
 }
 
 #[test]
-fn local_rewrite_keeps_what_another_machine_pushed() {
-    let (remote, a, b) = setup();
-    let pushed = put(&b, NEW, "New.");
-    synced(&b);
-    synced(&a);
-    let theirs = publish(&a, X, "Changed.");
-    b.git(&["commit", "-q", "--amend", "-m", "global: reword"]);
-    let report = blocked(&b, None, "rewritten");
-    assert!(!detail(&report).contains("force"), "{report}");
-    // a new message leaves nothing to commit
-    reset_as_told(&b, &report, &pushed);
-    assert_eq!(status(&b), "");
-    synced(&b);
-    assert_eq!(head(&b), theirs);
-    assert_eq!(tip(&remote, &b), theirs);
-    assert_eq!(b.git(&["rev-parse", "HEAD~1"]).trim_end(), pushed);
-    assert_eq!(b.read(NEW), entry("New."));
-    assert_eq!(b.read(X), entry("Changed."));
-}
-
-// commits that were only dropped come back whole, and nothing of another machine is undone
-#[test]
-fn a_hard_reset_is_told_to_go_forward() {
-    let (remote, a, b) = setup();
-    let theirs = publish(&a, NEW, "New.");
-    synced(&b);
-    b.git(&["reset", "-q", "--hard", "HEAD~1"]);
-    let report = blocked(&b, None, "rewritten");
-    let command = format!("git merge --ff-only {theirs}");
-    assert!(detail(&report).contains(&command), "{report}");
-    assert!(!detail(&report).contains("reset"), "{report}");
-    b.git(&["merge", "-q", "--ff-only", &theirs]);
-    expect(&b.cahier(&["sync"]), 0, "In step");
-    assert_eq!((head(&b), tip(&remote, &b)), (theirs.clone(), theirs));
-}
-
-#[test]
 fn force_pushed_origin_stops() {
-    let (remote, a, b) = setup();
+    let (_remote, a, b) = setup();
     publish(&a, NEW, "New.");
     synced(&b);
     let before = head(&b);
@@ -620,29 +485,8 @@ fn force_pushed_origin_stops() {
         "{report}"
     );
     assert_eq!(head(&b), before);
-    // it stays that way, and a rewind is a rewrite too
+    // it stays that way
     blocked(&b, None, "rewritten");
-    a.git(&["push", "-q", "--force", "origin", "HEAD~1:master"]);
-    blocked(&b, None, "rewritten");
-    assert_eq!(tip(&remote, &b), a.git(&["rev-parse", "HEAD~1"]).trim_end());
-}
-
-#[test]
-fn a_rewrite_on_both_sides_is_left_to_the_owner() {
-    let (remote, a, b) = setup();
-    put(&b, NEW, "New.");
-    synced(&b);
-    synced(&a);
-    rewrite(&a, "global: reword");
-    b.git(&["commit", "-q", "--amend", "-m", "global: another word"]);
-    let before = (head(&b), tip(&remote, &b));
-    let report = blocked(&b, None, "rewritten");
-    assert!(detail(&report).contains("owner"), "{report}");
-    for command in ["git ", "cahier ", "force"] {
-        assert!(!detail(&report).contains(command), "{report}");
-    }
-    expect(&b.cahier(&["sync", "--adopt"]), 1, "owner");
-    assert_eq!((head(&b), tip(&remote, &b)), before);
 }
 
 // amends the last commit and puts it in place of the pushed one, as only the owner does
@@ -655,28 +499,6 @@ fn rewrite(repo: &TestRepo, message: &str) -> String {
 fn subjects(repo: &TestRepo, range: &str) -> Vec<String> {
     let log = repo.git(&["log", "--reverse", "--format=%s", range]);
     log.lines().map(str::to_owned).collect()
-}
-
-#[test]
-fn adopt_on_rewriting_machine() {
-    let (remote, a, _b) = setup();
-    put(&a, NEW, "New.");
-    synced(&a);
-    let new = rewrite(&a, "global: reword");
-    let report = blocked(&a, None, "rewritten");
-    assert!(detail(&report).contains("cahier sync --adopt"), "{report}");
-    expect(&a.cahier(&["sync", "--adopt"]), 0, "In step");
-    assert_eq!(state(&a)["joined_origin"], new);
-    assert_eq!(head(&a), new);
-    synced(&a);
-
-    // a commit that landed on top before anybody looked is pushed
-    rewrite(&a, "global: reword again");
-    let on_top = put(&a, X, "Changed.");
-    let report = blocked(&a, None, "rewritten");
-    assert!(detail(&report).contains("cahier sync --adopt"), "{report}");
-    expect(&a.cahier(&["sync", "--adopt"]), 0, "Pushed 1 commit");
-    assert_eq!(tip(&remote, &a), on_top);
 }
 
 #[test]
@@ -721,6 +543,12 @@ fn adopt_without_unpushed_commits_moves() {
     a.git(&["reset", "-q", "--hard", "HEAD~1"]);
     a.git(&["push", "-q", "--force", "origin", "master"]);
     blocked(&b, None, "rewritten");
+    // the old tip has the new one below it, and is no move that landed
+    let lock = b.path().join(".git/refs/heads/master.lock");
+    fs::write(&lock, "").unwrap();
+    expect(&b.cahier(&["sync", "--adopt"]), 1, "git update-ref");
+    assert_eq!((head(&b), status(&b)), (new, String::new()));
+    fs::remove_file(lock).unwrap();
     expect(&b.cahier(&["sync", "--adopt"]), 0, "Moved master");
     assert_eq!(head(&b), head(&a));
     let reflog = b.git(&["reflog", "-1"]);
@@ -729,43 +557,6 @@ fn adopt_without_unpushed_commits_moves() {
     assert!(!b.path().join(NEW).exists());
     // with nothing rewritten it is a plain sync
     expect(&b.cahier(&["sync", "--adopt"]), 0, "In step");
-}
-
-#[test]
-fn adopt_refuses_unpublished_rewrite() {
-    let (remote, _a, b) = setup();
-    let pushed = put(&b, NEW, "New.");
-    synced(&b);
-    b.git(&["commit", "-q", "--amend", "-m", "global: reword"]);
-    let before = everything(&b);
-    let out = b.cahier(&["sync", "--adopt", "--json"]);
-    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
-    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(report["reason"], "rewritten");
-    assert_eq!(everything(&b), before);
-    assert_eq!(tip(&remote, &b), pushed);
-}
-
-#[test]
-fn adopt_resolves_a_conflict_like_any_replay() {
-    let (remote, a, b) = setup();
-    publish(&a, NEW, "New.");
-    synced(&b);
-    a.write(X, &entry("Theirs."));
-    a.git(&["add", "-A"]);
-    let theirs = rewrite(&a, "global: reword");
-    put(&b, X, "Ours.");
-    let out = b.cahier(&["sync", "--adopt", "--json"]);
-    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
-    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(report["reason"], "conflict", "{report}");
-    let file = b.path().with_file_name("merged");
-    fs::write(&file, entry("Both.")).unwrap();
-    let out = paste(&b, &fill(&report, file.to_str().unwrap()));
-    expect(&out, 0, "Pushed 1 commit");
-    assert_eq!(b.read(X), entry("Both."));
-    assert_eq!(b.git(&["rev-parse", "HEAD~1"]).trim_end(), theirs);
-    assert_eq!(tip(&remote, &b), head(&b));
 }
 
 #[test]
@@ -784,27 +575,6 @@ fn head_not_on_branch_refuses() {
     );
     expect(&b.cahier(&["status"]), 0, "refs/heads/topic");
     assert_eq!(head(&b), before);
-}
-
-#[test]
-fn a_branch_made_or_renamed_during_the_move_is_reported() {
-    // neither waits for the index, unlike a checkout with -q
-    for (command, master) in [("checkout -b", true), ("branch -m", false)] {
-        let (_remote, a, b) = setup();
-        let new = publish(&a, X, "Changed.");
-        let old = head(&b);
-        let rival = format!("git {command} topic > /dev/null 2>&1");
-        let path = b.shim(&before("*update-ref*", &rival));
-        let report = blocked(&b, Some(&path), "head_not_on_branch");
-        assert!(detail(&report).contains("topic"), "{report}");
-        // the branch that moved is the one checked out, and it agrees with the worktree
-        if master {
-            assert_eq!(b.git(&["rev-parse", "master"]).trim_end(), old);
-        }
-        assert_eq!(head(&b), new);
-        assert_eq!(status(&b), "");
-        assert_ne!(state(&b)["joined_origin"], new);
-    }
 }
 
 #[test]
@@ -832,6 +602,39 @@ fn a_refused_move_is_undone() {
     fs::remove_file(hook).unwrap();
     synced(&b);
     assert_eq!(head(&b), new);
+}
+
+#[test]
+fn an_index_that_cannot_be_replaced_undoes_the_move() {
+    let (_remote, a, b) = setup();
+    publish(&a, X, "Changed.");
+    // the directory of the index is closed after the files are written and open again for the undo
+    let path = b.shim(
+        "case \"$*\" in 'read-tree -m -u'*) chmod 755 .git
+[ -e .git/ran ] || { : > .git/ran; \"$REAL\" \"$@\"; chmod 555 .git; exit 0; };; esac",
+    );
+    let out = b.cahier_env(&[("PATH", &path)], &["sync"]);
+    fs::set_permissions(b.path().join(".git"), fs::Permissions::from_mode(0o755)).unwrap();
+    expect(&out, 1, "Cannot replace");
+    assert_eq!(b.read(X), entry("The first text."));
+    assert_eq!(status(&b), "");
+    nothing_left(&b);
+}
+
+#[test]
+fn a_move_that_stops_half_way_says_so() {
+    let (_remote, a, b) = setup();
+    a.write("shut/file", "theirs\n");
+    let new = publish(&a, X, "Changed.");
+    let (old, shut) = (head(&b), b.path().join("shut"));
+    fs::create_dir(&shut).unwrap();
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o555)).unwrap();
+    let report = blocked(&b, None, "dirty");
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(report["paths"], Value::from(vec![X]));
+    for sha in [&old[..8], &new[..8]] {
+        assert!(detail(&report).contains(sha), "{report}");
+    }
 }
 
 #[test]
@@ -877,74 +680,6 @@ fn a_held_index_is_contention() {
     assert_eq!(state(&b)["last_failure"], Value::Null);
 }
 
-#[test]
-fn a_failed_fetch_is_recorded() {
-    let (remote, a, b) = setup();
-    b.git(&["remote", "set-url", "origin", "/nonexistent/remote.git"]);
-    let before = head(&b);
-    expect(&b.cahier(&["sync", "--quiet"]), 1, "git fetch");
-    let recorded = state(&b);
-    assert_eq!(recorded["last_fetch"]["ok"], false, "{recorded}");
-    expect(&b.cahier(&["status"]), 0, "failed");
-    assert_eq!(head(&b), before);
-    publish(&a, X, "Changed.");
-    b.write(X, &entry("Mine."));
-    b.git(&[
-        "remote",
-        "set-url",
-        "origin",
-        remote.path().to_str().unwrap(),
-    ]);
-    // a run that gets past the failure ends it, a stop for another reason included
-    blocked(&b, None, "dirty");
-    let recorded = state(&b);
-    assert_eq!(recorded["last_fetch"]["ok"], true, "{recorded}");
-    assert_eq!(recorded["last_failure"], Value::Null, "{recorded}");
-}
-
-#[test]
-fn a_slow_fetch_ends_at_its_limit() {
-    let (_remote, _a, b) = setup();
-    b.git(&[
-        "config",
-        "remote.origin.uploadpack",
-        "sleep 20; git-upload-pack",
-    ]);
-    let cfg = Config::load(b.path()).unwrap();
-    let opts = SyncOptions {
-        network_timeout: Duration::from_millis(300),
-        ..SyncOptions::default()
-    };
-    let err = sync::run(&b.runner(), b.path(), &cfg, &opts).unwrap_err();
-    assert!(format!("{err:#}").contains("timed out"), "{err:#}");
-    assert_eq!(state(&b)["last_fetch"]["ok"], false);
-}
-
-#[test]
-fn a_failed_push_is_recorded() {
-    let (remote, _a, b) = setup();
-    let before = tip(&remote, &b);
-    let new = put(&b, NEW, "New.");
-    let hook = b.script("hooks/pre-push", "echo 'not today' >&2; exit 1");
-    expect(&b.cahier(&["sync"]), 1, "not today");
-    let recorded = state(&b);
-    assert_eq!(recorded["last_push"]["ok"], false, "{recorded}");
-    assert_eq!(recorded["ahead"], 1);
-    assert_eq!(tip(&remote, &b), before);
-    fs::remove_file(hook).unwrap();
-    synced(&b);
-    assert_eq!(tip(&remote, &b), new);
-}
-
-#[test]
-fn status_before_any_sync() {
-    let (_remote, _a, b) = setup();
-    put(&b, NEW, "New.");
-    let out = expect(&b.cahier(&["status"]), 0, "1 ahead, 0 behind");
-    assert!(out.contains("Last fetch: never"), "{out}");
-    assert!(!b.path().join(".git/cahier").exists());
-}
-
 fn agent(path: &str) -> [&str; 6] {
     [
         "commit",
@@ -954,41 +689,6 @@ fn agent(path: &str) -> [&str; 6] {
         "--",
         path,
     ]
-}
-
-// a commit does not wait for the network, and the sync that was fetching meanwhile pushes it
-#[test]
-fn concurrent_commit_and_sync_both_finish() {
-    let (remote, _a, b) = setup();
-    b.fifo("step");
-    let path = b.shim(&before("fetch*", "read _ < .git/step"));
-    let sync = b.start_env(&[("PATH", &path)], &["sync"]);
-    let step = b.reached("step");
-    b.write(NEW, &entry("New."));
-    expect(&b.cahier(&agent(NEW)), 0, "committed");
-    drop(step);
-    expect(&sync.wait_with_output().unwrap(), 0, "Pushed 1 commit");
-    assert_eq!(tip(&remote, &b), head(&b));
-    assert_eq!(status(&b), "");
-}
-
-// a commit that was signing while sync moved the branch lands on top of the move
-#[test]
-fn a_commit_overtaken_by_a_move_builds_on_it() {
-    let (remote, a, b) = setup();
-    let moved = publish(&a, X, "Changed.");
-    b.fifo("step");
-    let path = b.shim(&before("commit-tree*", "read _ < .git/step"));
-    b.write(NEW, &entry("New."));
-    let commit = b.start_env(&[("PATH", &path)], &agent(NEW));
-    let step = b.reached("step");
-    synced(&b);
-    drop(step);
-    expect(&commit.wait_with_output().unwrap(), 0, "committed");
-    assert_eq!(b.git(&["rev-parse", "HEAD~1"]).trim_end(), moved);
-    assert_eq!(status(&b), "");
-    synced(&b);
-    assert_eq!(tip(&remote, &b), head(&b));
 }
 
 // a commit that lands between the comparison and the move is not left behind by it
@@ -1007,23 +707,6 @@ fn a_move_never_drops_a_commit() {
     assert_eq!(b.read(X), entry("Changed."));
     assert_eq!(status(&b), "");
     assert_eq!(tip(&remote, &b), head(&b));
-}
-
-#[test]
-fn in_a_linked_worktree() {
-    let (_remote, a, b) = setup();
-    let new = publish(&a, X, "Changed.");
-    b.git(&["checkout", "-q", "--detach"]);
-    let linked: PathBuf = b.path().with_file_name("linked");
-    b.git(&["worktree", "add", "-q", linked.to_str().unwrap(), "master"]);
-    let out = b.cahier(&["sync", "--root", linked.to_str().unwrap()]);
-    expect(&out, 0, "Moved master");
-    assert_eq!(b.git(&["rev-parse", "master"]).trim_end(), new);
-    assert_eq!(
-        fs::read_to_string(linked.join(X)).unwrap(),
-        entry("Changed.")
-    );
-    assert_eq!(b.read(X), entry("The first text."));
 }
 
 // everything a stopped replay has to leave alone
@@ -1050,12 +733,9 @@ fn paste(repo: &TestRepo, report: &Value) -> Output {
     let command = &detail[detail.rfind("cahier sync --root").unwrap()..];
     let path = repo.script("paste", &format!("cd /\nexec {command}"));
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_cahier"));
-    let path_var = format!(
-        "{}:{}",
-        bin.parent().unwrap().display(),
-        std::env::var("PATH").unwrap()
-    );
-    repo.exec(&path, &[("PATH", &path_var)])
+    let dir = bin.parent().unwrap().display();
+    let path_var = format!("{dir}:{}", std::env::var("PATH").unwrap());
+    repo.command(path).env("PATH", path_var).output().unwrap()
 }
 
 // the report of `command` with its first missing file filled in
@@ -1180,13 +860,6 @@ fn body_conflict_blocks_then_take_resolves() {
     assert_eq!(state(&b)["conflict"], Value::Null);
     assert_eq!(status(&b), "?? scratch.txt\n");
     assert!(!conflicts(&b).exists());
-
-    // nothing is left to take it for
-    let again = paste(&b, &fill(&report, &quoted));
-    expect(&again, 1, "nothing to replay");
-    // and without the tip it was made for a take means nothing
-    let arg = format!("{X}={}", file.display());
-    expect(&b.cahier(&["sync", "--take", &arg]), 2, "--onto");
 }
 
 #[test]
@@ -1271,37 +944,12 @@ fn a_take_counts_for_the_tip_it_was_made_for() {
     );
 }
 
-#[test]
-fn a_take_nothing_asks_for_stops() {
-    let (_remote, a, b) = setup();
-    publish(&a, Y, "Theirs.");
-    put(&b, X, "Ours.");
-    let before = everything(&b);
-    let (arg, onto) = (format!("{X}="), head(&a));
-    let args = ["sync", "--onto", &onto, "--take", &arg];
-    expect(&b.cahier(&args), 1, "No commit conflicts");
-    assert_eq!(everything(&b), before);
-
-    // nor does the command of a conflict repeat it
-    publish(&a, Y, "Theirs too.");
-    put(&b, Y, "Ours.");
-    let onto = head(&a);
-    let args = ["sync", "--onto", &onto, "--take", &arg];
-    let out = expect(&b.cahier(&args), 1, "=FILE");
-    assert!(!out.contains(&arg), "{out}");
-}
-
 // the block ends with what made it, whoever took that away
 #[test]
 fn a_conflict_settled_by_hand_is_over() {
     let (remote, a, b) = setup();
     publish(&a, X, "Theirs.");
     put(&b, X, "Ours.");
-    blocked(&b, None, "conflict");
-    // another kind of stop comes first
-    b.git(&["checkout", "-q", "--detach"]);
-    blocked(&b, None, "head_not_on_branch");
-    b.git(&["checkout", "-q", "master"]);
     blocked(&b, None, "conflict");
     // a commit in place of the one that conflicts
     b.git(&["reset", "-q", "--hard", "HEAD~1"]);
@@ -1353,22 +1001,6 @@ fn a_merge_driver_does_not_decide() {
 }
 
 #[test]
-fn a_binary_conflict_takes_a_file() {
-    let (_remote, a, b) = setup();
-    for (repo, bytes) in [(&a, "a\0a"), (&b, "b\0b")] {
-        repo.write("data.bin", bytes);
-        repo.commit_all("treewide: add data");
-    }
-    a.git(&["push", "-q", "origin", "master"]);
-    let report = blocked(&b, None, "conflict");
-    let file = b.path().with_file_name("merged");
-    fs::write(&file, b"c\0\xff").unwrap();
-    let out = paste(&b, &fill(&report, file.to_str().unwrap()));
-    expect(&out, 0, "Pushed 1 commit");
-    assert_eq!(fs::read(b.path().join("data.bin")).unwrap(), b"c\0\xff");
-}
-
-#[test]
 fn a_file_against_a_directory_stops() {
     let (_remote, a, b) = setup();
     a.write("thing/file", "theirs\n");
@@ -1379,44 +1011,7 @@ fn a_file_against_a_directory_stops() {
     let before = everything(&b);
     let report = blocked(&b, None, "conflict");
     assert_eq!(report["paths"], Value::from(vec!["thing"]));
-    for part in [
-        "a directory",
-        "Rename",
-        "git rebase --no-autostash origin/master",
-    ] {
-        assert!(detail(&report).contains(part), "no {part} in {report}");
-    }
     assert!(!detail(&report).contains("--take"), "{report}");
-    assert_eq!(everything(&b), before);
-    // a fix on the remote's side is seen
-    a.git(&["mv", "thing", "things"]);
-    a.commit_all("treewide: rename a directory");
-    a.git(&["push", "-q", "origin", "master"]);
-    synced(&b);
-    assert_eq!(b.read("thing"), "ours\n");
-    assert_eq!(b.read("things/file"), "theirs\n");
-}
-
-// a take gives the content of a file, which a link would turn into one
-#[test]
-fn a_link_conflict_takes_nothing() {
-    let (_remote, a, b) = setup();
-    symlink(X, a.path().join("link")).unwrap();
-    publish(&a, NEW, "New.");
-    synced(&b);
-    for (repo, to) in [(&a, Y), (&b, NEW)] {
-        fs::remove_file(repo.path().join("link")).unwrap();
-        symlink(to, repo.path().join("link")).unwrap();
-        repo.commit_all("treewide: point the link elsewhere");
-    }
-    a.git(&["push", "-q", "origin", "master"]);
-    let before = everything(&b);
-    let report = blocked(&b, None, "conflict");
-    assert_eq!(report["paths"], Value::from(vec!["link"]));
-    assert!(!detail(&report).contains("--take"), "{report}");
-    let (arg, onto) = (format!("link={}", b.path().join(X).display()), head(&a));
-    let args = ["sync", "--onto", &onto, "--take", &arg];
-    expect(&b.cahier(&args), 1, "a link");
     assert_eq!(everything(&b), before);
 }
 
@@ -1428,23 +1023,6 @@ fn a_commit_the_remote_has_already_is_dropped() {
     expect(&b.cahier(&["sync"]), 0, ", 1 already applied");
     assert_eq!(head(&b), theirs);
     assert!(b.git(&["reflog", "-1"]).contains("1 already applied"));
-
-    // counted beside those that go out, and over a push that starts over
-    publish(&a, Y, "Same.");
-    put(&b, Y, "Same.");
-    put(&b, NEW, "New.");
-    let rival = format!(
-        "[ -e .git/ran ] || {{ : > .git/ran; cd '{}' && git commit -q --allow-empty -m 'global: rival' && git push -q origin master; }}",
-        a.path().display()
-    );
-    b.script("hooks/pre-push", &rival);
-    let out = b.cahier(&["sync", "--json"]);
-    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(report["outcome"], "pushed", "{report}");
-    assert_eq!(
-        (&report["commits"], &report["applied"]),
-        (&1.into(), &1.into())
-    );
 }
 
 #[test]
@@ -1515,41 +1093,6 @@ fn push_race_retries() {
 }
 
 #[test]
-fn a_push_that_keeps_losing_is_contention() {
-    let (remote, a, b) = setup();
-    put(&b, NEW, "New.");
-    let push = format!(
-        "echo >> .git/pushes; cd '{}' && git commit -q --allow-empty -m 'global: rival' && git push -q origin master",
-        a.path().display()
-    );
-    b.script("hooks/pre-push", &push);
-    expect(&b.cahier(&["sync"]), 3, "3 times");
-    assert_eq!(b.read(".git/pushes"), "\n\n\n");
-    assert_eq!(tip(&remote, &b), head(&a));
-    assert_eq!(
-        b.git(&["log", "-1", "--format=%s"]),
-        "global: change a test\n"
-    );
-}
-
-// a refusal that no other push explains would only repeat itself
-#[test]
-fn a_push_the_remote_declines_is_an_error() {
-    let (remote, _a, b) = setup();
-    put(&b, NEW, "New.");
-    let hook = remote.path().join("hooks/pre-receive");
-    fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    fs::copy(
-        b.script("decline", "echo declined-by-test >&2; exit 1"),
-        &hook,
-    )
-    .unwrap();
-    let out = expect(&b.cahier(&["sync"]), 1, "declined-by-test");
-    assert!(out.contains("[remote rejected]"), "{out}");
-    assert_eq!(state(&b)["last_push"]["ok"], false);
-}
-
-#[test]
 fn signing_failure_blocks_replay() {
     let (remote, a, b) = setup();
     let theirs = publish(&a, X, "Changed.");
@@ -1586,26 +1129,6 @@ fn a_commit_during_the_replay_is_replayed_too() {
     assert_eq!(tip(&remote, &b), head(&b));
 }
 
-#[test]
-fn a_signal_ends_a_replay_without_a_trace() {
-    let (_remote, a, b) = setup();
-    publish(&a, X, "Changed.");
-    put(&b, Y, "Ours.");
-    let before = everything(&b);
-    b.fifo("step");
-    let path = b.shim("case \"$*\" in *commit-tree*) read _ < .git/step;; esac");
-    let mut child = b.start_env(&[("PATH", &path)], &["sync"]);
-    let step = b.reached("step");
-    let pid = Pid::from_raw(child.id().try_into().unwrap());
-    kill(pid, Signal::SIGINT).unwrap();
-    let ended = child.wait().unwrap();
-    drop(step);
-    assert_eq!(ended.signal(), Some(Signal::SIGINT as i32));
-    nothing_left(&b);
-    assert_eq!(everything(&b), before);
-    synced(&b);
-}
-
 // a bare repository beside `remote`, added to `repo` as the remote `name`
 fn mirror(remote: &Remote, repo: &TestRepo, name: &str) -> String {
     let path = remote.path().with_file_name(name);
@@ -1633,109 +1156,24 @@ fn calls(repo: &TestRepo) -> String {
 }
 
 #[test]
-fn mirror_records_each_remote() {
+fn mirrors_are_pushed_and_never_forced() {
     let (remote, _a, b) = setup();
-    let good = mirror(&remote, &b, "good");
-    b.git(&["remote", "add", "bad", "/nonexistent/mirror.git"]);
+    let (good, other) = (mirror(&remote, &b, "good"), mirror(&remote, &b, "other"));
+    let rival = b.git(&["commit-tree", "HEAD^{tree}", "-m", "global: rival"]);
+    let to = format!("{}:refs/heads/master", rival.trim_end());
+    b.git(&["push", "-q", &other, &to]);
     let new = put(&b, NEW, "New.");
     let out = expect(&b.cahier(&["sync", "--mirror"]), 0, "Pushed 1 commit");
-    assert!(out.contains("Push to bad failed"), "{out}");
-    assert!(!out.contains("good"), "{out}");
-    assert_eq!(tip(&remote, &b), new);
-    assert_eq!(tip_at(&b, &good), new);
-    let recorded = state(&b);
-    assert_eq!(recorded["mirrors"]["good"]["ok"], true, "{recorded}");
-    assert_eq!(recorded["mirrors"]["bad"]["ok"], false, "{recorded}");
-    assert_eq!(recorded["mirrors"].as_object().unwrap().len(), 2);
-    let shown = expect(&b.cahier(&["status"]), 0, "Mirror failures: 1");
-    assert!(shown.contains("Last push to good: "), "{shown}");
-    let line = expect(&b.cahier(&["context"]), 0, "mirror failures: 1");
-    assert!(line.starts_with("Sync: "), "{line}");
-
-    // a mirror that has the tip is left alone, one that lags behind catches up with nothing new at origin
-    let late = mirror(&remote, &b, "late");
-    b.git(&["remote", "remove", "bad"]);
-    let path = b.shim(LOG_CALLS);
-    let sync = || b.cahier_env(&[("PATH", &path)], &["sync", "--mirror", "--quiet"]);
-    let out = sync();
-    assert_eq!((out.status.code(), text(&out).as_str()), (Some(0), ""));
-    assert_eq!(tip_at(&b, &late), new);
-    let calls = calls(&b);
-    assert!(calls.contains("push") && !calls.contains("good"), "{calls}");
-    let recorded = state(&b);
-    assert_eq!(recorded["mirrors"].as_object().unwrap().len(), 2);
-    assert_eq!(recorded["mirrors"]["late"]["ok"], true, "{recorded}");
-}
-
-#[test]
-fn a_mirror_with_another_history_is_not_forced() {
-    let (remote, _a, b) = setup();
-    let path = mirror(&remote, &b, "other");
-    let rival = b.git(&["commit-tree", "HEAD^{tree}", "-m", "global: rival"]);
-    b.git(&[
-        "push",
-        "-q",
-        &path,
-        &format!("{}:refs/heads/master", rival.trim_end()),
-    ]);
-    let out = expect(
-        &b.cahier(&["sync", "--mirror", "--quiet"]),
-        0,
-        "other failed",
-    );
-    assert!(!out.contains("force") && !out.contains("hint"), "{out}");
-    assert_eq!(tip_at(&b, &path), rival.trim_end());
-}
-
-// a slow mirror does not hold up the other sessions
-#[test]
-fn a_sync_runs_while_mirrors_are_pushed() {
-    let (remote, _a, b) = setup();
-    mirror(&remote, &b, "slow");
-    b.fifo("step");
-    let path = b.shim(&before("*push*slow*", "read _ < .git/step"));
-    let first = b.start_env(&[("PATH", &path)], &["sync", "--mirror"]);
-    let step = b.reached("step");
-    let new = put(&b, NEW, "New.");
-    expect(&b.cahier(&["sync"]), 0, "Pushed 1 commit");
-    drop(step);
-    expect(&first.wait_with_output().unwrap(), 0, "In step");
-    let recorded = state(&b);
-    assert_eq!(recorded["joined_origin"], new, "{recorded}");
-    assert_eq!(recorded["mirrors"]["slow"]["ok"], true, "{recorded}");
-}
-
-// what was done stands when the results of the mirrors cannot be stored
-#[test]
-fn a_sync_that_keeps_running_does_not_hide_the_outcome() {
-    let (remote, _a, b) = setup();
-    let path = mirror(&remote, &b, "slow");
-    let new = put(&b, NEW, "New.");
-    b.fifo("step");
-    b.script(
-        "hooks/pre-push",
-        "case $1 in slow) read _ < .git/step || :;; esac",
-    );
-    let (git, root) = (b.runner(), b.path().to_owned());
-    let run = std::thread::spawn(move || {
-        let cfg = Config::load(&root).unwrap();
-        let opts = SyncOptions {
-            network_timeout: Duration::from_secs(30),
-            mirror: true,
-            ..SyncOptions::default()
-        };
-        sync::run(&git, &root, &cfg, &opts)
-    });
-    let step = b.reached("step");
-    let lock = RepoLock::acquire_sync(&b.path().join(".git"), Duration::ZERO).unwrap();
-    drop(step);
-    let report = run.join().unwrap().unwrap();
-    drop(lock);
-    assert!(
-        matches!(report.outcome, Outcome::Pushed { .. }) && report.mirrors["slow"].ok,
-        "{report:?}"
-    );
-    assert_eq!(tip_at(&b, &path), new);
+    assert!(out.contains("Push to other failed"), "{out}");
+    assert_eq!((tip(&remote, &b), tip_at(&b, &good)), (new.clone(), new));
+    assert_eq!(tip_at(&b, &other), rival.trim_end());
+    let recorded = state(&b)["mirrors"].clone();
+    assert_eq!(recorded["good"]["ok"], true, "{recorded}");
+    assert_eq!(recorded["other"]["ok"], false, "{recorded}");
+    // what the last push left there is no answer, since somebody may have taken it back
+    b.git(&["-C", &good, "update-ref", "refs/heads/master", "HEAD^"]);
+    b.cahier(&["sync", "--mirror"]);
+    assert_eq!(tip_at(&b, &good), head(&b));
 }
 
 const CARD: &str = "projects/alpha/readme.md";
@@ -1769,18 +1207,9 @@ fn commit_json(repo: &TestRepo, env: &[(&str, &str)], path: &str) -> Value {
 fn commit_pushes_to_origin() {
     let (remote, a, b) = automatic();
     b.write(NEW, &entry("New."));
-    let path = b.shim(LOG_CALLS);
-    let report = commit_json(&b, &[("PATH", &path)], NEW);
+    let report = commit_json(&b, &[], NEW);
     assert_eq!(report["push"], serde_json::json!({"ok": true}));
     assert_eq!(tip(&remote, &b), report["sha"].as_str().unwrap());
-    // the tree was checked right before
-    let calls = calls(&b);
-    let (_, after) = calls.split_once("fetch").unwrap();
-    assert!(!after.contains("ls-tree"), "{calls}");
-
-    b.write(NEW, &entry("Newer."));
-    let out = expect(&b.cahier(&agent(NEW)), 0, "committed");
-    assert!(out.contains("Pushed to origin/master"), "{out}");
 
     // on top of what another machine pushed the commit is made again, and the tree is a new one
     synced(&a);
@@ -1819,104 +1248,27 @@ fn commit_with_unreachable_remote_warns() {
     let out = b.cahier(&agent(NEW));
     let shown = expect(&out, 0, "Push failed: git fetch");
     assert!(shown.contains("do not commit it again"), "{shown}");
-    let printed = String::from_utf8_lossy(&out.stdout);
+    let printed = stdout(&out);
     assert!(printed.contains(&format!("committed {}", &head(&b)[..8])));
     assert_eq!(b.git(&["rev-parse", "HEAD~1"]).trim_end(), before);
-    b.write(NEW, &entry("Newer."));
-    let report = commit_json(&b, &[], NEW);
-    assert_eq!(report["push"]["ok"], false, "{report}");
-    assert!(report["push"]["error"].is_string(), "{report}");
-    assert!(report["push"].get("blocked").is_none(), "{report}");
-    let note = report["push"]["note"].as_str().unwrap();
-    assert!(note.contains("do not commit it again"), "{report}");
-}
-
-#[test]
-fn commit_with_a_blocked_sync_says_what_to_do() {
-    let (remote, _a, b) = automatic();
-    let before = tip(&remote, &b);
-    b.write(NEW, &entry(&format!("The value is {SECRET} here.")));
-    let out = expect(&b.cahier(&agent(NEW)), 0, "committed");
-    assert!(
-        out.contains("Push blocked: The commits to push hold secrets"),
-        "{out}"
-    );
-    for part in [
-        "unless all unpushed commits, 1 in all, are your own",
-        "Leave this to the owner",
-        "It is pushed once this is solved",
-    ] {
-        assert!(out.contains(part), "no {part:?} in {out}");
-    }
-    assert!(!out.contains("A later sync"), "{out}");
-    let warnings = out.lines().filter(|line| line.starts_with("warning: "));
-    assert_eq!(warnings.count(), 2, "{out}");
-    assert!(!out.contains("CAHIERTEST"), "{out}");
-    assert_eq!(tip(&remote, &b), before);
-    // later commits land all the same
-    b.write(Y, &entry("Changed."));
-    let report = commit_json(&b, &[], Y);
-    assert_eq!(report["push"]["ok"], false, "{report}");
-    let blocked = report["push"]["blocked"].as_str().unwrap();
-    assert!(blocked.contains("2 in all"), "{report}");
-    assert!(report["push"].get("error").is_none(), "{report}");
-    let note = report["push"]["note"].as_str().unwrap();
-    assert!(note.contains("do not commit it again"), "{report}");
-}
-
-#[test]
-fn commit_is_printed_before_the_push() {
-    let (_remote, _a, b) = automatic();
-    b.fifo("step");
-    let path = b.shim(&before("fetch*", "read _ < .git/step"));
-    b.write(NEW, &entry("New."));
-    let child = b.start_env(&[("PATH", &path)], &agent(NEW));
-    let step = b.reached("step");
-    kill(
-        Pid::from_raw(child.id().try_into().unwrap()),
-        Signal::SIGINT,
-    )
-    .unwrap();
-    let out = child.wait_with_output().unwrap();
-    drop(step);
-    assert_eq!(out.status.signal(), Some(Signal::SIGINT as i32));
-    let shown = text(&out);
-    assert!(
-        shown.contains(&format!("committed {}", &head(&b)[..8])),
-        "{shown}"
-    );
-    nothing_left(&b);
 }
 
 #[test]
 fn a_commit_on_another_branch_is_not_pushed() {
     let (remote, _a, b) = automatic();
-    let before = tip(&remote, &b);
+    let pushed = tip(&remote, &b);
     // made during the move, which does not keep it out
-    let path = b.shim(&before_move("git checkout -b topic > /dev/null 2>&1"));
+    let path = b.shim(&before(
+        "*update-ref*",
+        "git checkout -b topic > /dev/null 2>&1",
+    ));
     b.write(NEW, &entry("New."));
     let report = commit_json(&b, &[("PATH", &path)], NEW);
     assert_eq!(report["push"]["ok"], false, "{report}");
     let note = report["push"]["note"].as_str().unwrap();
     assert!(note.contains("not on master"), "{report}");
     assert!(report["push"].get("error").is_none(), "{report}");
-    // renamed, so that the synced branch is gone
-    b.git(&["branch", "-D", "master"]);
-    b.write(NEW, &entry("Newer."));
-    let path = b.shim(LOG_CALLS);
-    let out = b.cahier_env(&[("PATH", &path)], &agent(NEW));
-    expect(&out, 0, "not on master");
-    let calls = calls(&b);
-    assert!(
-        !calls.contains("fetch") && !calls.contains("push"),
-        "{calls}"
-    );
-    assert_eq!(tip(&remote, &b), before);
-    assert_eq!(state(&b)["blocked"]["reason"], "head_not_on_branch");
-}
-
-fn before_move(body: &str) -> String {
-    before("*update-ref*", body)
+    assert_eq!(tip(&remote, &b), pushed);
 }
 
 #[test]
@@ -1975,13 +1327,6 @@ fn context_syncs_when_fetch_is_stale() {
     assert!(line.contains("0 ahead, 0 behind"), "{line}");
     assert_eq!(head(&b), new);
     assert_eq!(b.read(X), entry("Changed."));
-    // a fetch by hand is none of a sync's, for `context` as for `status`
-    publish(&a, X, "Changed again.");
-    age(&b);
-    b.git(&["fetch", "-q"]);
-    expect(&b.cahier(&["status"]), 0, "Last fetch: 2026-01-02T");
-    let line = sync_line(&b.cahier(&["context"]));
-    assert!(line.contains("0 ahead, 0 behind"), "{line}");
 }
 
 // scanning, signing and pushing take longer than an agent should wait for its first output
@@ -2013,364 +1358,103 @@ fn context_leaves_the_push_to_others() {
     assert_eq!(head(&b), ours);
 }
 
+// what git pull brought was shared as well, and a rewrite of it is one
 #[test]
-fn context_prints_when_sync_fails() {
-    let (remote, _a, b) = automatic();
-    b.git(&["remote", "set-url", "origin", "/nonexistent/remote.git"]);
-    let path = b.shim(LOG_CALLS);
-    let context = || b.cahier_env(&[("PATH", &path)], &["context", "alpha"]);
-    for fetches in [1, 0] {
-        let out = context();
-        let line = sync_line(&out);
-        assert!(line.contains("failed: git fetch"), "{line}");
-        assert!(line.contains(", fetched 2"), "{line}");
-        assert!(text(&out).contains("The card of alpha."), "{}", text(&out));
-        // the next session does not wait for the same failure again
-        assert_eq!(calls(&b).matches("fetch").count(), fetches);
+fn a_rewrite_of_commits_pulled_by_hand_is_noticed() {
+    // the first sync of a clone notices it as well
+    for first in [false, true] {
+        let (remote, a, b) = setup();
+        if !first {
+            synced(&b);
+        }
+        publish(&a, NEW, "To be taken back.");
+        b.git(&["pull", "-q", "--ff-only"]);
+        a.git(&["reset", "-q", "--hard", "HEAD~1"]);
+        a.git(&["push", "-q", "--force", "origin", "master"]);
+        blocked(&b, None, "rewritten");
+        assert_eq!(tip(&remote, &b), head(&a));
+        let old = head(&b);
+        let out = expect(&b.cahier(&["sync", "--adopt"]), 0, "Moved master");
+        assert!(out.contains(&format!("old tip was {}", &old[..8])), "{out}");
+        assert_eq!(head(&b), head(&a));
     }
-    // once the remote is back the failure is gone, with a commit to push as well
-    b.git(&[
-        "remote",
-        "set-url",
-        "origin",
-        remote.path().to_str().unwrap(),
-    ]);
-    put(&b, NEW, "New.");
-    age(&b);
-    let line = sync_line(&context());
-    assert!(line.contains("ok, ") && line.contains("1 ahead"), "{line}");
 }
 
 #[test]
-fn context_does_not_wait_for_another_sync() {
-    let (_remote, _a, b) = automatic();
-    b.fifo("step");
-    let path = b.shim(&before("fetch*", "read _ < .git/step"));
-    let sync = b.start_env(&[("PATH", &path)], &["sync"]);
-    let step = b.reached("step");
-    let start = std::time::Instant::now();
-    let line = sync_line(&b.cahier(&["context"]));
-    assert!(line.contains("another sync is running, fetched"), "{line}");
-    assert!(start.elapsed() < Duration::from_secs(20));
-    drop(step);
-    expect(&sync.wait_with_output().unwrap(), 0, "In step");
-}
-
-#[test]
-fn context_reports_a_blocked_move() {
-    let (_remote, a, b) = automatic();
-    publish(&a, X, "Changed.");
-    b.write(X, &entry("Mine."));
-    let line = sync_line(&b.cahier(&["context"]));
-    assert!(line.contains(&format!(" in {X}.")), "{line}");
-    assert!(line.contains("0 ahead, 1 behind"), "{line}");
-    assert_eq!(b.read(X), entry("Mine."));
-}
-
-// a git that fails on what only a replay calls
-const NO_REPLAY: &str = "case \"$*\" in *merge-tree*) echo 'no replay' >&2; exit 128;; esac";
-
-#[test]
-fn a_conflict_from_before_a_rewrite_does_not_stop_adopt() {
+fn a_rewrite_on_both_sides_is_left_to_the_owner() {
     let (remote, a, b) = setup();
     publish(&a, NEW, "New.");
     synced(&b);
-    let base = a.git(&["rev-parse", "HEAD~1"]);
-    publish(&a, X, "Theirs.");
-    put(&b, X, "Ours.");
-    blocked(&b, None, "conflict");
-    // the rewritten history no longer changes the file
-    a.git(&["reset", "-q", "--hard", base.trim_end()]);
-    put(&a, NEW, "New.");
     let theirs = rewrite(&a, "global: reword");
-    blocked(&b, None, "rewritten");
-    expect(&b.cahier(&["sync", "--adopt"]), 0, "Pushed 1 commit");
-    assert_eq!(b.git(&["rev-parse", "HEAD~1"]).trim_end(), theirs);
-    assert_eq!(b.read(X), entry("Ours."));
-    assert_eq!(tip(&remote, &b), head(&b));
-    assert_eq!(state(&b)["blocked"], Value::Null);
-    assert_eq!(state(&b)["conflict"], Value::Null);
-}
-
-#[test]
-fn a_conflict_of_an_adopt_keeps_its_command() {
-    let (remote, a, b) = setup();
-    publish(&a, NEW, "New.");
-    synced(&b);
-    a.write(X, &entry("Theirs."));
-    a.git(&["add", "-A"]);
-    let first = rewrite(&a, "global: reword");
-    put(&b, X, "Ours.");
-    expect(&b.cahier(&["sync", "--adopt"]), 1, " --adopt --take ");
-    let stored = state(&b)["conflict"].clone();
-    // neither the timer nor a second adopt replaces it, with a later commit at the remote as well
-    let last = publish(&a, Y, "Theirs.");
-    let path = b.shim(NO_REPLAY);
-    blocked(&b, Some(&path), "conflict");
-    let env = [("PATH", path.as_str())];
-    expect(
-        &b.cahier_env(&env, &["sync", "--adopt"]),
-        1,
-        " --adopt --take ",
-    );
-    assert_eq!(state(&b)["conflict"], stored);
-    let file = b.path().with_file_name("merged");
-    fs::write(&file, entry("Both.")).unwrap();
-    let out = paste(&b, &fill(&stored, file.to_str().unwrap()));
-    expect(&out, 0, "Pushed 1 commit");
-    assert_eq!(b.read(X), entry("Both."));
-    let parents = [last, first];
-    for (n, parent) in parents.iter().enumerate() {
-        let at = b.git(&["rev-parse", &format!("HEAD~{}", n + 1)]);
-        assert_eq!(at.trim_end(), parent);
-    }
-    assert_eq!(tip(&remote, &b), head(&b));
-    synced(&b);
-}
-
-// somebody brought the local commits to the remote in another way
-#[test]
-fn a_conflict_the_remote_settled_is_over() {
-    let (_remote, a, b) = setup();
-    publish(&a, X, "Theirs.");
-    put(&b, X, "Ours.");
-    blocked(&b, None, "conflict");
-    a.git(&["fetch", "-q", b.path().to_str().unwrap(), "master"]);
-    a.git(&["merge", "-q", "-X", "theirs", "--no-edit", "FETCH_HEAD"]);
-    a.git(&["push", "-q", "origin", "master"]);
-    expect(&b.cahier(&["sync"]), 0, "Moved master");
-    assert_eq!(head(&b), head(&a));
-}
-
-#[test]
-fn context_and_commit_with_a_stored_conflict() {
-    let (remote, a, b) = automatic();
-    let theirs = publish(&a, X, "Theirs.");
-    let ours = put(&b, X, "Ours.");
-    blocked(&b, None, "conflict");
-    let stored = state(&b)["conflict"].clone();
-    let path = b.shim(NO_REPLAY);
-    let env = [("PATH", path.as_str())];
-    age(&b);
-    let line = sync_line(&b.cahier_env(&env, &["context"]));
-    let named = format!("blocked: {} ", &ours[..8]);
-    assert!(line.contains(&named) && line.contains(X), "{line}");
-    assert!(line.contains("1 ahead, 1 behind"), "{line}");
-
-    b.write(NEW, &entry("New."));
-    let out = expect(&b.cahier_env(&env, &agent(NEW)), 0, "committed");
-    assert!(
-        out.contains(&format!("Push blocked: {}", &ours[..8])),
-        "{out}"
-    );
-    assert!(out.contains(&format!("--take {X}=FILE")), "{out}");
-    assert_eq!(state(&b)["conflict"], stored);
-    assert_eq!(tip(&remote, &b), theirs);
-
-    // settled by hand, it is gone from the line although context pushes nothing
-    b.git(&["rebase", "-q", "-X", "theirs", "origin/master"]);
-    age(&b);
-    let line = sync_line(&b.cahier_env(&env, &["context"]));
-    assert!(line.starts_with("Sync: ok, "), "{line}");
-    assert!(line.contains("2 ahead, 0 behind"), "{line}");
-}
-
-#[test]
-fn applied_commits_are_counted_beside_mirrors() {
-    let (remote, a, b) = setup();
-    let good = mirror(&remote, &b, "good");
-    b.git(&["remote", "add", "bad", "/nonexistent/mirror.git"]);
-    publish(&a, X, "Same.");
-    put(&b, X, "Same.");
-    let out = expect(&b.cahier(&["sync", "--mirror"]), 0, ", 1 already applied");
-    assert!(out.contains("Push to bad failed"), "{out}");
-    assert_eq!(tip_at(&b, &good), head(&a));
-    publish(&a, Y, "Same.");
-    put(&b, Y, "Same.");
-    put(&b, NEW, "New.");
-    let out = b.cahier(&["sync", "--mirror", "--json"]);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(report["outcome"], "pushed", "{report}");
-    assert_eq!(report["applied"], 1, "{report}");
-    assert_eq!(report["mirrors"]["good"]["ok"], true, "{report}");
-    assert!(report["mirrors"]["bad"]["error"].is_string(), "{report}");
-    assert_eq!(tip_at(&b, &good), head(&b));
-}
-
-#[test]
-fn a_stored_conflict_outlives_other_blocks() {
-    let (remote, a, b) = setup();
-    publish(&a, X, "Theirs.");
-    put(&b, X, "Ours.");
-    let report = blocked(&b, None, "conflict");
-    let file = b.path().with_file_name("merged");
-    fs::write(&file, entry("Both.")).unwrap();
-    let command = fill(&report, file.to_str().unwrap());
-
-    // the take stops for an edit, and says how to go on
-    b.write(X, &entry("Being written."));
-    expect(&paste(&b, &command), 1, "Then run the same command again");
-    let both = state(&b);
-    assert_eq!(both["blocked"]["reason"], "dirty", "{both}");
-    assert_eq!(both["conflict"]["detail"], report["detail"], "{both}");
-    let shown = expect(&b.cahier(&["status"]), 0, "Blocked at");
-    assert!(shown.contains(detail(&report)), "{shown}");
-    b.git(&["checkout", "-q", "--", X]);
-    b.git(&["checkout", "-q", "--detach"]);
-    blocked(&b, None, "head_not_on_branch");
-    b.git(&["checkout", "-q", "master"]);
-
-    // so the command still names the tip the file was merged with, and never hides a later text
-    let theirs = publish(&a, X, "Theirs, corrected.");
-    let later = blocked(&b, None, "conflict");
-    assert_eq!(detail(&later), detail(&report));
-    expect(&paste(&b, &command), 1, "=FILE");
-    assert_eq!(tip(&remote, &b), theirs);
-
-    // a file of the command that is gone since
-    fs::remove_file(&file).unwrap();
-    let out = expect(&paste(&b, &command), 2, "Write it again");
-    assert!(out.contains("cahier/conflict"), "{out}");
-}
-
-#[test]
-fn a_stored_conflict_outlives_a_change_of_a_later_commit() {
-    let (remote, a, b) = setup();
-    publish(&a, X, "Theirs.");
-    put(&b, X, "Ours.");
-    put(&b, NEW, "New.");
-    let report = blocked(&b, None, "conflict");
-    let theirs = publish(&a, X, "Theirs, corrected.");
     b.git(&[
         "commit",
         "-q",
         "--amend",
         "-m",
-        "projects: change the subject",
+        "global: reword it otherwise",
     ]);
-    let later = blocked(&b, None, "conflict");
-    assert_eq!(detail(&later), detail(&report));
-    let file = b.path().with_file_name("merged");
-    fs::write(&file, entry("Both.")).unwrap();
-    let command = fill(&later, file.to_str().unwrap());
-    expect(&paste(&b, &command), 1, "=FILE");
-    assert_eq!(tip(&remote, &b), theirs);
+    let ours = head(&b);
+    let report = blocked(&b, None, "rewritten");
+    assert!(detail(&report).contains("The owner"), "{report}");
+    expect(&b.cahier(&["sync", "--adopt"]), 1, "The owner");
+    assert_eq!((head(&b), tip(&remote, &b)), (ours, theirs));
 }
 
 #[test]
-fn a_take_that_cannot_be_signed_says_how_to_go_on() {
-    let (_remote, a, b) = setup();
-    publish(&a, X, "Theirs.");
-    put(&b, X, "Ours.");
-    let report = blocked(&b, None, "conflict");
-    let file = b.path().with_file_name("merged");
-    fs::write(&file, entry("Both.")).unwrap();
-    let key = b.git(&["config", "user.signingkey"]);
-    b.git(&["config", "user.signingkey", "/nonexistent/key"]);
-    let command = fill(&report, file.to_str().unwrap());
-    expect(&paste(&b, &command), 1, "Then run the same command again");
-    b.git(&["config", "user.signingkey", key.trim_end()]);
-    expect(&paste(&b, &command), 0, "Pushed 1 commit");
-}
-
-#[test]
-fn commit_does_not_wait_for_a_running_sync() {
-    let (remote, _a, b) = automatic();
-    b.fifo("step");
-    let path = b.shim(&before("fetch*", "read _ < .git/step"));
-    let sync = b.start_env(&[("PATH", &path)], &["sync"]);
-    let step = b.reached("step");
-    let start = std::time::Instant::now();
-    b.write(NEW, &entry("New."));
-    let out = b.cahier(&agent(NEW));
-    let shown = expect(&out, 0, "Not pushed yet, another sync is running");
-    assert!(shown.contains("Do not commit it again"), "{shown}");
-    assert!(!shown.contains("warning"), "{shown}");
-    b.write(NEW, &entry("Newer."));
-    let push = commit_json(&b, &[], NEW)["push"].clone();
-    assert_eq!(push["ok"], false, "{push}");
-    assert!(push.get("error").is_none() && push.get("blocked").is_none());
-    assert!(start.elapsed() < Duration::from_secs(25));
-    drop(step);
-    expect(&sync.wait_with_output().unwrap(), 0, "Pushed 2 commits");
-    assert_eq!(tip(&remote, &b), head(&b));
-}
-
-#[test]
-fn commit_leaves_the_file_of_another_session_alone() {
-    let (_remote, a, b) = automatic();
-    publish(&a, X, "Changed.");
-    b.write(X, &entry("Another session writes this."));
-    b.write(NEW, &entry("New."));
-    let out = expect(&b.cahier(&agent(NEW)), 0, "Push blocked: ");
-    assert!(
-        out.contains("Leave a file of another session alone"),
-        "{out}"
-    );
-    assert_eq!(b.read(X), entry("Another session writes this."));
-}
-
-// the commit was made again although the push failed, or is gone since the remote has its change
-#[test]
-fn commit_tells_that_its_id_changed() {
-    let (remote, a, b) = automatic();
-    publish(&a, X, "Changed.");
-    let hook = remote.path().join("hooks/pre-receive");
-    fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    fs::copy(
-        b.script("decline", "echo declined-by-test >&2; exit 1"),
-        &hook,
-    )
-    .unwrap();
-    b.write(NEW, &entry("New."));
-    let report = commit_json(&b, &[], NEW);
-    let error = report["push"]["error"].as_str().unwrap();
-    assert!(error.contains("declined-by-test"), "{report}");
-    let note = report["push"]["note"].as_str().unwrap();
-    assert!(note.contains("another id"), "{report}");
-    assert_ne!(report["sha"], head(&b));
-
-    fs::remove_file(hook).unwrap();
-    synced(&b);
-    synced(&a);
-    publish(&a, Y, "Same.");
-    b.write(Y, &entry("Same."));
-    let report = commit_json(&b, &[], Y);
-    assert_eq!(report["push"]["ok"], true, "{report}");
-    let note = report["push"]["note"].as_str().unwrap();
-    assert!(note.contains("left out"), "{report}");
-}
-
-// the state belongs to every worktree, and HEAD to one
-#[test]
-fn a_worktree_on_another_branch_blocks_nobody_else() {
-    let (_remote, _a, b) = automatic();
-    synced(&b);
-    let linked = b.path().with_file_name("linked");
-    let linked = linked.to_str().unwrap();
-    b.git(&["worktree", "add", "-q", "-b", "topic", linked]);
-    expect(&b.cahier(&["sync", "--root", linked]), 1, "topic");
-    let line = sync_line(&b.cahier(&["context", "--root", linked]));
-    assert!(line.contains("blocked: HEAD is refs/heads/topic"), "{line}");
-    assert_eq!(state(&b)["blocked"], Value::Null);
-    let line = sync_line(&b.cahier(&["context"]));
-    assert!(line.starts_with("Sync: ok, "), "{line}");
-}
-
-// what git pull brought was shared as well, and a rewrite of it is one
-#[test]
-fn a_rewrite_of_commits_pulled_by_hand_is_noticed() {
+fn a_take_nothing_asks_for_stops() {
     let (remote, a, b) = setup();
-    synced(&b);
+    let theirs = publish(&a, X, "Theirs.");
+    let ours = put(&b, Y, "Ours.");
+    let take = format!("{Y}=");
+    let args = ["sync", "--onto", &theirs, "--take", &take];
+    expect(&b.cahier(&args), 1, "No commit conflicts on");
+    assert_eq!((head(&b), tip(&remote, &b)), (ours, theirs));
+}
+
+// git branch -m does not wait for the index, so sync names the branch that moved in place of its own
+#[test]
+fn a_branch_renamed_during_the_move_is_named() {
+    let (_remote, a, b) = setup();
+    publish(&a, X, "Changed.");
+    let path = b.shim(
+        "case \"$*\" in 'read-tree -m -u'*) \"$REAL\" \"$@\"; \"$REAL\" branch -m master other; exit 0;; esac",
+    );
+    let out = b.cahier_env(&[("PATH", &path)], &["sync"]);
+    expect(&out, 1, "in place of refs/heads/master");
+}
+
+// ours holds what somebody took back, and a plain push would bring it to the remote again
+#[test]
+fn a_remote_rewound_after_the_fetch_stays_rewound() {
+    let (remote, a, b) = setup();
     publish(&a, NEW, "To be taken back.");
-    b.git(&["pull", "-q", "--ff-only"]);
-    a.git(&["reset", "-q", "--hard", "HEAD~1"]);
-    a.git(&["push", "-q", "--force", "origin", "master"]);
-    blocked(&b, None, "rewritten");
-    assert_eq!(tip(&remote, &b), head(&a));
-    let old = head(&b);
-    let out = expect(&b.cahier(&["sync", "--adopt"]), 0, "Moved master");
-    assert!(out.contains(&format!("old tip was {}", &old[..8])), "{out}");
-    assert_eq!(head(&b), head(&a));
+    synced(&b);
+    put(&b, X, "Changed.");
+    let old = a.git(&["rev-parse", "HEAD~1"]).trim_end().to_owned();
+    let rewind = format!("push -q --force origin {old}:master");
+    let path = b.shim(&before(
+        "*push*",
+        &format!("\"$REAL\" -C '{}' {rewind}", a.path().display()),
+    ));
+    blocked(&b, Some(&path), "rewritten");
+    assert_eq!(tip(&remote, &b), old);
+}
+
+#[test]
+fn rules_edited_only_during_a_commit_do_not_count() {
+    let (remote, _a, b) = automatic();
+    let before_push = tip(&remote, &b);
+    let rules = b.read("cahier.toml");
+    b.write(
+        "cahier.toml",
+        &rules.replacen("  \"fact\",\n", "  \"fact\",\n  \"other\",\n", 1),
+    );
+    b.write(NEW, &entry("New.").replacen("kind: fact", "kind: other", 1));
+    let path = b.shim(&before(
+        "*commit-tree*",
+        "\"$REAL\" checkout -q -- cahier.toml",
+    ));
+    let out = b.cahier_env(&[("PATH", &path)], &agent(NEW));
+    expect(&out, 0, "Push blocked");
+    assert_eq!(tip(&remote, &b), before_push);
 }

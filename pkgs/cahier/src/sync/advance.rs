@@ -7,8 +7,8 @@ use anyhow::{Context, bail};
 
 use super::state::BlockReason;
 use super::{Stop, Sync, off_branch, short};
-use crate::git::{Git, Run, contains, failure, records, rev};
-use crate::head::{Guard, Moved, branch, staged, unfinished};
+use crate::git::{Git, Run, failure, records, rev};
+use crate::head::{Guard, Moved, branch, landed, staged, unfinished};
 
 /// Limit of the calls that write the worktree, since one that is killed leaves part of the files written
 const WORKTREE_LIMIT: Duration = Duration::from_secs(120);
@@ -44,7 +44,13 @@ impl Sync<'_> {
             // refuses before it writes anything, for an edit made since or a file marked as unchanged
             let out = index.out(&["read-tree", "-m", "-u", old, new], Run::default())?;
             if out.code != 0 {
-                return Err(dirty(failure("git read-tree", &out), Vec::new()));
+                let mut detail = failure("git read-tree", &out);
+                let written = in_the_way(&index, old, new)?;
+                if !written.is_empty() {
+                    let (old, new) = (short(old), short(new));
+                    detail.push_str(&format!(". The files may be part way from {old} to {new}, compare them with both before you commit or restore one"));
+                }
+                return Err(dirty(detail, written));
             }
             Ok(())
         };
@@ -62,9 +68,8 @@ impl Sync<'_> {
             Moved::Refused(why) => bail!(why),
         }
         // git checkout -b and git branch -m do not wait for the index, and what moved is the branch HEAD named then
-        if let Some(ours) = rev(&guard.git, &self.refs.local)?
-            && contains(&guard.git, &ours, new)?
-        {
+        let local = &self.refs.local;
+        if rev(&guard.git, local)?.is_some() && landed(&guard.git, local, old, new)? {
             return Ok(true);
         }
         let detail = format!(

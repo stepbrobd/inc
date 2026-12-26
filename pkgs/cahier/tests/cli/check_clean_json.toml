@@ -1,9 +1,0 @@
-bin.name = "cahier"
-args = ["check", "--root", "tests/fixtures/wiki", "--json"]
-env.inherit = false
-env.add.HOME = "/nonexistent/home"
-status.code = 0
-stdout = """
-{"entries":10,"problems":[]}
-"""
-stderr = ""

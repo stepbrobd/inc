@@ -8,8 +8,6 @@
 // each test binary uses a different part of this module
 #![allow(dead_code)]
 
-pub mod out;
-
 use std::env;
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -20,7 +18,6 @@ use std::sync::{LazyLock, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use cahier::git::Git;
 use chrono::Timelike;
 use tempfile::TempDir;
 
@@ -44,6 +41,57 @@ pub fn today() -> String {
     TZ.1.clone()
 }
 
+/// What `out` has on stdout
+pub fn stdout(out: &Output) -> String {
+    String::from_utf8(out.stdout.clone()).unwrap()
+}
+
+/// What `out` has on stderr
+pub fn stderr(out: &Output) -> String {
+    String::from_utf8(out.stderr.clone()).unwrap()
+}
+
+/// What a success without a word on stderr has on stdout
+#[track_caller]
+pub fn clean(out: &Output) -> String {
+    let err = stderr(out);
+    assert_eq!((out.status.code(), err.as_str()), (Some(0), ""));
+    stdout(out)
+}
+
+/// Both streams, for a test that looks for a fragment in either
+pub fn text(out: &Output) -> String {
+    stdout(out) + &stderr(out)
+}
+
+/// Both streams of a run that has to end with `code` and print `fragment`
+#[track_caller]
+pub fn expect(out: &Output, code: i32, fragment: &str) -> String {
+    let text = text(out);
+    assert_eq!(out.status.code(), Some(code), "{text}");
+    assert!(text.contains(fragment), "no {fragment:?} in {text}");
+    text
+}
+
+pub fn head(repo: &TestRepo) -> String {
+    repo.git(&["rev-parse", "HEAD"]).trim_end().to_owned()
+}
+
+pub fn status(repo: &TestRepo) -> String {
+    repo.git(&["-c", "core.quotePath=false", "status", "--porcelain"])
+}
+
+/// Neither the lock of the index nor a scratch directory outlives a run that was not killed
+#[track_caller]
+pub fn nothing_left(repo: &TestRepo) {
+    let left: Vec<String> = fs::read_dir(repo.path().join(".git"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name == "index.lock" || name.starts_with("cahier-commit"))
+        .collect();
+    assert_eq!(left, [""; 0]);
+}
+
 /// A wiki checkout with its own home, cache, configuration directory and signing key
 pub struct TestRepo {
     // removed on drop, with everything below it
@@ -60,13 +108,7 @@ pub struct Remote {
 impl TestRepo {
     /// A new repository on `master` holding the fixture `cahier.toml`, uncommitted
     pub fn new() -> TestRepo {
-        let repo = TestRepo::bare();
-        repo.run(
-            repo.command("git")
-                .args(["init", "-q", "-b", "master"])
-                .arg(&repo.root),
-        );
-        repo.configure();
+        let repo = TestRepo::made_by(&["init", "-q", "-b", "master"]);
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wiki/cahier.toml");
         fs::copy(fixture, repo.root.join("cahier.toml")).unwrap();
         repo
@@ -80,39 +122,19 @@ impl TestRepo {
         repo
     }
 
-    /// A clone of `remote`, with its own home and key
-    pub fn clone_of(remote: &Remote) -> TestRepo {
-        let repo = TestRepo::bare();
-        repo.run(
-            repo.command("git")
-                .args(["clone", "-q"])
-                .arg(&remote.path)
-                .arg(&repo.root),
-        );
-        repo.configure();
-        repo
-    }
-
-    // the directories and the key, without the checkout
-    fn bare() -> TestRepo {
+    // the directories, the key and the checkout that `git args root` makes
+    fn made_by(args: &[&str]) -> TestRepo {
         let dir = TempDir::new().unwrap();
         let root = dir.path().join("home/Projects/cahier");
         for sub in ["home", "cache", "config", "key"] {
             fs::create_dir(dir.path().join(sub)).unwrap();
         }
         let repo = TestRepo { dir, root };
-        let key = repo.key();
-        repo.run(
-            repo.command("ssh-keygen")
-                .args(["-q", "-t", "ed25519", "-N", "", "-C", EMAIL, "-f"])
-                .arg(key),
-        );
-        repo
-    }
-
-    fn configure(&self) {
-        let key = self.key();
+        let key = repo.dir.path().join("key/id_ed25519");
         let key = key.to_str().unwrap();
+        let keygen = ["-q", "-t", "ed25519", "-N", "", "-C", EMAIL, "-f", key];
+        repo.run(repo.command("ssh-keygen").args(keygen));
+        repo.run(repo.command("git").args(args).arg(&repo.root));
         for (name, value) in [
             ("user.name", NAME),
             ("user.email", EMAIL),
@@ -120,12 +142,9 @@ impl TestRepo {
             ("user.signingkey", key),
             ("commit.gpgsign", "true"),
         ] {
-            self.git(&["config", name, value]);
+            repo.git(&["config", name, value]);
         }
-    }
-
-    fn key(&self) -> PathBuf {
-        self.dir.path().join("key/id_ed25519")
+        repo
     }
 
     /// The root of the checkout
@@ -155,33 +174,19 @@ impl TestRepo {
 
     /// Runs the built binary in the root, whatever its exit code
     pub fn cahier(&self, args: &[&str]) -> Output {
-        self.command(env!("CARGO_BIN_EXE_cahier"))
-            .args(args)
-            .output()
-            .unwrap()
+        self.cahier_env(&[], args)
     }
 
     /// Runs the built binary in `dir`, whatever its exit code
     pub fn cahier_in(&self, dir: &Path, args: &[&str]) -> Output {
-        self.command(env!("CARGO_BIN_EXE_cahier"))
-            .current_dir(dir)
-            .args(args)
-            .output()
-            .unwrap()
+        let mut cmd = self.command(env!("CARGO_BIN_EXE_cahier"));
+        cmd.current_dir(dir).args(args).output().unwrap()
     }
 
     /// Runs the built binary in the root with the variables of `env` added, whatever its exit code
     pub fn cahier_env(&self, env: &[(&str, &str)], args: &[&str]) -> Output {
-        self.command(env!("CARGO_BIN_EXE_cahier"))
-            .envs(env.iter().copied())
-            .args(args)
-            .output()
-            .unwrap()
-    }
-
-    /// Starts the built binary in the root with its output captured
-    pub fn start(&self, args: &[&str]) -> Child {
-        self.start_env(&[], args)
+        let mut cmd = self.command(env!("CARGO_BIN_EXE_cahier"));
+        cmd.envs(env.iter().copied()).args(args).output().unwrap()
     }
 
     /// Starts the built binary like [`TestRepo::start`] with the variables of `env` added
@@ -245,33 +250,9 @@ impl TestRepo {
         path
     }
 
-    /// Runs the program at `path` like [`TestRepo::cahier_env`]
-    pub fn exec(&self, path: &Path, env: &[(&str, &str)]) -> Output {
-        self.command(path)
-            .envs(env.iter().copied())
-            .output()
-            .unwrap()
-    }
-
     /// Reads `path` below the root
     pub fn read(&self, path: &str) -> String {
         fs::read_to_string(self.root.join(path)).unwrap()
-    }
-
-    /// The crate's own runner in the root, with git's configuration isolated like the processes started here
-    ///
-    /// It inherits the rest of the test's environment, which may hold `GIT_AUTHOR_*` and the like, and
-    /// commits therefore go through [`TestRepo::git`]. An empty `GIT_SSH_COMMAND` hides the test's own,
-    /// which batch mode would otherwise take as its ssh command.
-    pub fn runner(&self) -> Git {
-        let path = |sub: &str| self.dir.path().join(sub).to_str().unwrap().to_owned();
-        Git::new(&self.root)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("HOME", &path("home"))
-            .env("XDG_CONFIG_HOME", &path("config"))
-            .env("XDG_CACHE_HOME", &path("cache"))
-            .env("GIT_SSH_COMMAND", "")
     }
 
     /// A process in the root with the isolated environment
@@ -307,14 +288,6 @@ impl TestRepo {
     }
 }
 
-/// Copies the markdown files of the wiki `name` below `tests/fixtures` into `repo`
-pub fn copy_fixture(name: &str, repo: &TestRepo) {
-    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(name);
-    copy_markdown(&base, &base, repo.path());
-}
-
 // copies the markdown files below `dir` to the same paths below `to`, taken relative to `base`
 fn copy_markdown(base: &Path, dir: &Path, to: &Path) {
     for entry in fs::read_dir(dir).unwrap() {
@@ -340,7 +313,9 @@ impl Remote {
         seed.commit_all("cahier: add the configuration");
         seed.git(&["push", "-q", bare, "master"]);
         let remote = Remote { dir, path };
-        let clones = (0..n).map(|_| TestRepo::clone_of(&remote)).collect();
+        let clones = (0..n)
+            .map(|_| TestRepo::made_by(&["clone", "-q", remote.path.to_str().unwrap()]))
+            .collect();
         (remote, clones)
     }
 

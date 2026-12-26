@@ -1,23 +1,22 @@
 //! `cahier read`
 
 use std::borrow::Cow;
-use std::fs;
+use std::env;
 use std::path::Path;
 
 use anyhow::Context;
 use serde::Serialize;
 
 use super::{emit, emit_json};
-use crate::cli::{LineRange, ReadArgs, cahier};
+use crate::cli::{LineRange, ReadArgs};
 use crate::config::Config;
 use crate::entry::HIDDEN;
 use crate::entry::frontmatter::{self, Value};
-use crate::exit::Exit;
+use crate::exit::{Exit, Usage};
+use crate::render::{WHOLE_BYTES, size};
 use crate::sections::{self, Section};
-use crate::snapshot::{Snapshot, Target, below};
-
-/// Entries up to this size print whole
-pub(crate) const WHOLE_BYTES: usize = 12288;
+use crate::shell::command;
+use crate::snapshot::{Snapshot, no_entry, resolve_to_read};
 
 /// Rows an outline shows, `top` included
 const OUTLINE_ROWS: usize = 100;
@@ -44,6 +43,9 @@ struct Read<'a> {
     /// Why the target could not be shown as asked, in which case the outline is shown
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    /// The command that reads the first subsection below the section shown
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subsections: Option<String>,
     #[serde(flatten)]
     shown: Shown<'a>,
 }
@@ -68,7 +70,7 @@ enum Shown<'a> {
 }
 
 /// One row of an outline
-#[derive(Clone, Serialize)]
+#[derive(Serialize)]
 pub(crate) struct Item {
     #[serde(flatten)]
     pub section: Section,
@@ -76,18 +78,11 @@ pub(crate) struct Item {
     pub size: usize,
 }
 
-/// Prints each target in order: an entry, `PATH#id` one section of it, with `--lines` a range and with `--full` all
+/// Prints each target in order, and nothing when one of them names no entry
 ///
-/// A path is a repository path, or a path from the working directory or an absolute one inside `root`. A path that
-/// names no entry or lies outside `root`, and a `PATH#id` together with `--full` or `--lines`, are usage errors, and
-/// nothing is printed then. Without either flag, an entry of at most 12288 bytes prints whole and a larger one as its
-/// frontmatter and outline. An unknown id or a range past the end prints the outline and fails. The text output
-/// starts each target with a header of path, title, kind, status, size and lines, a `stale` or `superseded` status on
-/// the line below, and ends a cut with the command that reads more. The JSON output is one object per target and line.
+/// An unknown id or a range past the end prints the outline and fails.
 pub fn run(root: &Path, cfg: &Config, json: bool, args: &ReadArgs) -> anyhow::Result<Exit> {
     let snapshot = Snapshot::from_worktree(root, cfg)?;
-    let canonical = fs::canonicalize(root)
-        .with_context(|| format!("Cannot resolve the root {}", root.display()))?;
     let mut targets = Vec::new();
     for target in &args.targets {
         let (named, id) = match target.split_once('#') {
@@ -95,16 +90,10 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &ReadArgs) -> anyhow::Re
             None => (target.as_str(), None),
         };
         if id.is_some() && (args.full || args.lines.is_some()) {
-            eprintln!("{target} names a section, which takes neither --lines nor --full");
-            return Ok(Exit::Usage);
+            let msg = format!("{target} names a section, which takes neither --lines nor --full");
+            return Err(Usage(msg).into());
         }
-        match entry_path(&canonical, &snapshot, named) {
-            Ok(path) => targets.push((path, id)),
-            Err(msg) => {
-                eprintln!("{msg}");
-                return Ok(Exit::Usage);
-            }
-        }
+        targets.push((entry_path(root, &snapshot, named)?, id));
     }
     let mut exit = Exit::Ok;
     for (path, id) in &targets {
@@ -137,17 +126,12 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &ReadArgs) -> anyhow::Re
     Ok(exit)
 }
 
-/// The repository path of the entry that `named` names, as a repository path or as a path to a file below `root`, a
-/// canonical path
-pub(crate) fn entry_path(root: &Path, snapshot: &Snapshot, named: &str) -> Result<String, String> {
-    if snapshot.bytes(named).is_some() {
-        return Ok(named.to_owned());
-    }
-    match below(root, Path::new(named))? {
-        Some(Target::File(path)) if snapshot.bytes(&path).is_some() => Ok(path),
-        Some(Target::Missing(_)) => Err(format!("{named} does not exist")),
-        Some(_) => Err(format!("{named} is not an entry")),
-        None => Err(format!("{named} is outside the root")),
+/// The repository path of the entry that the argument `named` names
+pub(crate) fn entry_path(root: &Path, snapshot: &Snapshot, named: &str) -> anyhow::Result<String> {
+    let path = resolve_to_read(root, &env::current_dir()?, named)?;
+    match snapshot.bytes(&path) {
+        Some(_) => Ok(path),
+        None => Err(no_entry(root, &path)),
     }
 }
 
@@ -175,10 +159,18 @@ fn read<'a>(path: &'a str, text: &'a str, want: Want) -> Read<'a> {
         end: lines.len(),
         text: Cow::Borrowed(text),
     };
-    let mut error = None;
+    let (mut error, mut subsections) = (None, None);
     let shown = match want {
-        Want::Section(id) => match sections.iter().find(|section| section.id == id) {
-            Some(section) => part(section.start, section.end),
+        Want::Section(id) => match sections.iter().position(|section| section.id == id) {
+            Some(at) => {
+                let depth = sections[at].heading_path.len();
+                // what follows the text before the first heading is not below it
+                subsections = sections
+                    .get(at + 1)
+                    .filter(|next| depth > 0 && next.heading_path.len() > depth)
+                    .map(|next| command(&["read", &format!("{path}#{}", next.id)]));
+                part(sections[at].start, sections[at].end)
+            }
             None => {
                 error = Some(format!("{path} has no section {id}"));
                 shown_outline(&lines, body, sections)
@@ -203,6 +195,7 @@ fn read<'a>(path: &'a str, text: &'a str, want: Want) -> Read<'a> {
         size: text.len(),
         lines: lines.len(),
         error,
+        subsections,
         shown,
     }
 }
@@ -298,8 +291,10 @@ pub(crate) fn outline_text(path: &str, outline: &[Item], more_headings: usize) -
 
 /// The commands that read more of the entry at `path`, each one whole and apart from the others
 pub(crate) fn more(path: &str) -> String {
-    let read = format!("{} read {path}", cahier());
-    format!("{read}#id or {read} --lines A-B or {read} --full")
+    let section = command(&["read", &format!("{path}#id")]);
+    let lines = command(&["read", path, "--lines", "A-B"]);
+    let full = command(&["read", path, "--full"]);
+    format!("{section} or {lines} or {full}")
 }
 
 impl Read<'_> {
@@ -319,11 +314,11 @@ impl Read<'_> {
                     out.push('\n');
                 }
                 if *start > 1 || *end < self.lines {
-                    out.push_str(&format!(
-                        "Lines {start}-{end} of {}. More: {}\n",
-                        self.lines,
-                        more(self.path)
-                    ));
+                    let next = match &self.subsections {
+                        Some(command) => format!("Subsections start next: {command}"),
+                        None => format!("More: {}", more(self.path)),
+                    };
+                    out.push_str(&format!("Lines {start}-{end} of {}. {next}\n", self.lines));
                 }
             }
             Shown::Outline {
@@ -338,133 +333,5 @@ impl Read<'_> {
             }
         }
         out
-    }
-}
-
-// bytes below 1 KB, else KB rounded up, so that what prints whole never shows more than 12 KB
-pub(crate) fn size(bytes: usize) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else {
-        format!("{} KB", bytes.div_ceil(1024))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use tempfile::TempDir;
-
-    use super::*;
-
-    const FM: &str = "---\ntitle: Big notes\nkind: fact\nproject: alpha\ntags: [alpha]\nauthors:\n  - Test Author\ncreated: 2026-01-01\nupdated: 2026-01-02\n---\n";
-
-    const PATH: &str = "projects/alpha/big.md";
-
-    // an entry of 20 KB with text before its first heading and a repeated heading
-    fn large() -> String {
-        format!(
-            "{FM}\nIntro.\n\n# One\n{}\n## Two\n{}\n# One\nz\n",
-            "x".repeat(10_000),
-            "y".repeat(10_000)
-        )
-    }
-
-    #[test]
-    fn read_large_outline() {
-        let text = large();
-        let want = [
-            "== projects/alpha/big.md  Big notes  [fact, 20 KB, 19 lines]",
-            FM.trim_end(),
-            "top  lines 11-13  9 B",
-            "one  lines 14-15  10 KB",
-            "  two  lines 16-17  10 KB",
-            "one-1  lines 18-19  8 B",
-            "More: cahier read projects/alpha/big.md#id or cahier read projects/alpha/big.md --lines A-B or cahier read projects/alpha/big.md --full",
-            "",
-        ]
-        .join("\n");
-        assert_eq!(read(PATH, &text, Want::Entry).text(), want);
-    }
-
-    #[test]
-    fn read_full_large() {
-        let text = large();
-        let want = format!("== projects/alpha/big.md  Big notes  [fact, 20 KB, 19 lines]\n{text}");
-        assert_eq!(read(PATH, &text, Want::Full).text(), want);
-    }
-
-    #[test]
-    fn small_entry_prints_whole() {
-        let text = format!("{FM}\n# One\n\nShort.\n");
-        let want = format!("== projects/alpha/big.md  Big notes  [fact, 145 B, 14 lines]\n{text}");
-        assert_eq!(read(PATH, &text, Want::Entry).text(), want);
-    }
-
-    #[test]
-    fn outline_caps_at_100_headings() {
-        let body: String = (0..250)
-            .map(|i| format!("## Heading {i}\n{}\n", "w".repeat(60)))
-            .collect();
-        let text = format!("{FM}\n{body}");
-        let out = read(PATH, &text, Want::Entry).text();
-        let shown = out.lines().filter(|l| l.starts_with("heading-")).count();
-        assert_eq!(shown, 100, "{out}");
-        assert!(out.contains("\nheading-99  lines 210-211  "), "{out}");
-        assert!(out.contains("\n150 more headings from line 212\n"), "{out}");
-    }
-
-    #[test]
-    fn broken_frontmatter_still_reads() {
-        // without a closing fence the whole text is body and nothing of the frontmatter is known
-        let text = "---\ntitle: Half\n\n# A\n";
-        let want = format!("== global/half.md  [21 B, 4 lines]\n{text}");
-        assert_eq!(read("global/half.md", text, Want::Entry).text(), want);
-        // an unparseable line leaves the fields that were read
-        let text = "---\ntitle: Known\nkind fact\n---\n\n# A\n";
-        let read = read("global/half.md", text, Want::Section("a"));
-        assert_eq!(read.title.as_deref(), Some("Known"));
-        assert_eq!(read.kind, None);
-        assert_eq!(
-            read.text(),
-            "== global/half.md  Known  [36 B, 6 lines]\n\n# A\nLines 5-6 of 6. More: cahier read global/half.md#id or cahier read global/half.md --lines A-B or cahier read global/half.md --full\n"
-        );
-    }
-
-    #[test]
-    fn lines_past_the_end_fail_with_the_outline() {
-        let text = format!("{FM}\n# One\n");
-        let read = read(PATH, &text, Want::Lines(LineRange { start: 13, end: 20 }));
-        assert_eq!(
-            read.error.as_deref(),
-            Some("projects/alpha/big.md has 12 lines")
-        );
-        assert!(matches!(read.shown, Shown::Outline { .. }));
-    }
-
-    #[test]
-    fn paths_resolve_inside_the_root_only() {
-        let dir = TempDir::new().unwrap();
-        let root = dir.path().join("wiki");
-        fs::create_dir_all(root.join("global")).unwrap();
-        fs::write(root.join("global/notes.md"), "x\n").unwrap();
-        fs::write(dir.path().join("outside.md"), "x\n").unwrap();
-        let root = fs::canonicalize(root).unwrap();
-        let cfg = Config::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wiki"))
-            .unwrap();
-        let snapshot = Snapshot::from_worktree(&root, &cfg).unwrap();
-        let resolve = |named: &Path| entry_path(&root, &snapshot, named.to_str().unwrap());
-        let want = Ok("global/notes.md".to_owned());
-        assert_eq!(resolve(Path::new("global/notes.md")), want);
-        assert_eq!(resolve(&root.join("global/notes.md")), want);
-        assert_eq!(resolve(&root.join("global/../global/notes.md")), want);
-        let outside = dir.path().join("outside.md");
-        assert_eq!(
-            resolve(&outside),
-            Err(format!("{} is outside the root", outside.display()))
-        );
-        assert_eq!(
-            resolve(&root.join("global")),
-            Err(format!("{} is not an entry", root.join("global").display()))
-        );
     }
 }

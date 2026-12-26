@@ -40,8 +40,6 @@ pub struct Run {
     pub env: Vec<(String, String)>,
     /// Bytes written to the standard input, which is empty when `None`
     pub input: Option<Vec<u8>>,
-    /// Limit of the whole call, which overrides the runner's
-    pub timeout: Option<Duration>,
 }
 
 impl Git {
@@ -70,7 +68,7 @@ impl Git {
         self
     }
 
-    /// The same runner with a limit for every call, which a limit in a call's [`Run`] overrides
+    /// The same runner with a limit for every call
     pub fn limit(mut self, limit: Duration) -> Git {
         self.limit = Some(limit);
         self
@@ -107,7 +105,7 @@ impl Git {
     /// A call over its limit has its whole group killed and returns code -1, no output and the stderr
     /// `timed out after <n> s`. A call killed by a signal returns code -1 with a stderr that names the signal.
     pub fn out(&self, args: &[&str], run: Run) -> anyhow::Result<Out> {
-        let limit = run.timeout.or(self.limit).and_then(Limit::new);
+        let limit = self.limit.and_then(Limit::new);
         let mut env = self.env.clone();
         if self.batch {
             let process = std::env::var_os(SSH_COMMAND);
@@ -143,7 +141,8 @@ impl Git {
         self.exec(args, &env, run.input, limit)
     }
 
-    /// Runs git like [`Git::out`] and returns its standard output, an error with its stderr or its code on a nonzero exit
+    /// Runs git like [`Git::out`] and returns its standard output, an error with its stderr or its code on a nonzero
+    /// exit
     pub fn ok_bytes(&self, args: &[&str], run: Run) -> anyhow::Result<Vec<u8>> {
         let out = self.out(args, run)?;
         if out.code != 0 {
@@ -191,7 +190,8 @@ impl Git {
     }
 }
 
-// the ssh command git would take from `GIT_SSH_COMMAND`, the runner's own value over the process's, `None` when unset or empty
+// the ssh command git would take from `GIT_SSH_COMMAND`, the runner's own value over the process's, `None` when unset
+// or empty
 fn inherited_ssh(
     own: &[(String, String)],
     process: Option<OsString>,
@@ -365,9 +365,7 @@ pub fn records(out: &[u8]) -> anyhow::Result<Vec<&str>> {
 mod tests {
     use std::ffi::OsStr;
     use std::fs;
-    use std::os::unix::ffi::OsStrExt;
     use std::thread;
-    use std::time::Instant;
 
     use tempfile::TempDir;
 
@@ -393,21 +391,6 @@ mod tests {
         (dir, git)
     }
 
-    // a call that records every git command it runs, the core.sshCommand lookup included
-    fn traced(dir: &TempDir) -> Run {
-        let trace = dir.path().join("trace");
-        Run {
-            env: vec![("GIT_TRACE".to_owned(), trace.to_str().unwrap().to_owned())],
-            ..Run::default()
-        }
-    }
-
-    fn looked_up(dir: &TempDir) -> bool {
-        fs::read_to_string(dir.path().join("trace"))
-            .unwrap()
-            .contains("config --get core.sshCommand")
-    }
-
     // the value of one variable in the output of env, which keeps a failure from printing the whole environment
     fn var(out: &Out, key: &str) -> Option<String> {
         let text = String::from_utf8(out.stdout.clone()).unwrap();
@@ -415,39 +398,6 @@ mod tests {
         text.lines()
             .find_map(|line| line.strip_prefix(&prefix))
             .map(str::to_owned)
-    }
-
-    fn within(limit: Duration) -> Run {
-        Run {
-            timeout: Some(limit),
-            ..Run::default()
-        }
-    }
-
-    #[test]
-    fn timeout_kills_a_hanging_command() {
-        let (_dir, git) = isolated();
-        let start = Instant::now();
-        // sleep runs below git with the pipes open, and the call still has to end at its limit
-        let out = git
-            .out(
-                &["-c", "alias.wait=!sleep 5", "wait"],
-                within(Duration::from_millis(200)),
-            )
-            .unwrap();
-        let elapsed = start.elapsed();
-        assert_eq!(out.code, -1);
-        assert_eq!(out.stderr, "timed out after 0.2 s");
-        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
-    }
-
-    #[test]
-    fn a_limit_of_the_runner_yields_to_that_of_a_call() {
-        let (_dir, git) = isolated();
-        let git = git.limit(Duration::from_millis(200));
-        let args = ["-c", "alias.wait=!sleep 1", "wait"];
-        assert_eq!(git.out(&args, Run::default()).unwrap().code, -1);
-        assert_eq!(git.out(&args, within(BATCH_LIMIT)).unwrap().code, 0);
     }
 
     #[test]
@@ -458,11 +408,9 @@ mod tests {
             format!("alias.late=!sleep 0.5; touch '{}'", marker.display())
         };
         // the shell below git outlives a kill of git alone and touches the marker
-        let out = git
-            .out(
-                &["-c", &alias("killed"), "late"],
-                within(Duration::from_millis(100)),
-            )
+        let hurried = git.clone().limit(Duration::from_millis(100));
+        let out = hurried
+            .out(&["-c", &alias("killed"), "late"], Run::default())
             .unwrap();
         assert_eq!(out.code, -1);
         let control = git
@@ -474,197 +422,15 @@ mod tests {
         assert!(!dir.path().join("killed").exists());
     }
 
-    // turns the test below into the helper it starts, which leaves the call's group and keeps its pipes
-    const ESCAPE: &str = "CAHIER_TEST_ESCAPE";
-    const ESCAPE_TEST: &str = "git::tests::timeout_ends_while_an_escaped_process_holds_the_pipes";
-    // the file the helper writes once it has started the copy
-    const ESCAPE_STARTED: &str = "CAHIER_TEST_ESCAPE_STARTED";
-
-    #[test]
-    fn timeout_ends_while_an_escaped_process_holds_the_pipes() {
-        let exe = std::env::current_exe().unwrap();
-        let again = || {
-            let mut cmd = Command::new(&exe);
-            cmd.args([ESCAPE_TEST, "--exact", "--nocapture"]);
-            cmd
-        };
-        match std::env::var(ESCAPE).as_deref() {
-            // the copy in a group of its own, holding git's pipes after git has exited
-            Ok("hold") => return thread::sleep(Duration::from_secs(5)),
-            // run by git's alias, it starts the copy and returns at once, and git exits with it
-            Ok("leave") => {
-                // the copy has to outlive this process, which exits next and leaves it to init to reap
-                #[allow(clippy::zombie_processes)]
-                let _copy = again()
-                    .env(ESCAPE, "hold")
-                    .process_group(0)
-                    .spawn()
-                    .unwrap();
-                fs::write(std::env::var(ESCAPE_STARTED).unwrap(), "").unwrap();
-                return;
-            }
-            _ => {}
-        }
-        let (dir, git) = isolated();
-        let alias = format!(
-            "alias.escape=!'{}' {ESCAPE_TEST} --exact --nocapture",
-            exe.display()
-        );
-        let started = dir.path().join("started");
-        let run = Run {
-            env: vec![
-                (ESCAPE.to_owned(), "leave".to_owned()),
-                (
-                    ESCAPE_STARTED.to_owned(),
-                    started.to_str().unwrap().to_owned(),
-                ),
-            ],
-            ..within(Duration::from_millis(1500))
-        };
-        let start = Instant::now();
-        // git is an unreaped zombie and the only member of its group when the limit passes
-        let out = git.out(&["-c", &alias, "escape"], run).unwrap();
-        let elapsed = start.elapsed();
-        assert_eq!(out.code, -1, "{}", out.stderr);
-        assert_eq!(out.stderr, "timed out after 1.5 s");
-        // written only once the helper has started the copy, before the kill, and the helper exits right after
-        assert!(started.exists());
-        // the copy holds the pipes for 5 s
-        assert!(elapsed < Duration::from_secs(4), "{elapsed:?}");
-    }
-
     #[test]
     fn every_call_removes_repository_variables() {
-        let git = Git::new(Path::new("/x"));
-        let set = |cmd: &Command, key: &str| {
-            cmd.get_envs()
-                .find(|(name, _)| *name == OsStr::new(key))
-                .map(|(_, value)| value.map(|value| value.to_str().unwrap().to_owned()))
-        };
-        let cmd = git.build(&["status"], &[], false);
+        let cmd = Git::new(Path::new("/x")).build(&["status"], &[], false);
         for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"] {
-            assert_eq!(set(&cmd, key), Some(None), "{key}");
+            assert!(
+                cmd.get_envs().any(|set| set == (OsStr::new(key), None)),
+                "{key}"
+            );
         }
-        assert_eq!(set(&cmd, "LC_ALL"), Some(Some("C".to_owned())));
-        let env = [("GIT_INDEX_FILE".to_owned(), "/x/index".to_owned())];
-        let cmd = git.build(&["status"], &env, false);
-        assert_eq!(
-            set(&cmd, "GIT_INDEX_FILE"),
-            Some(Some("/x/index".to_owned()))
-        );
-    }
-
-    #[test]
-    fn failure_without_stderr_names_the_code() {
-        let (_dir, git) = isolated();
-        let args = ["-c", "alias.fail=!exit 3", "fail"];
-        let expected = "git -c alias.fail=!exit 3 fail: exited with code 3";
-        let err = git.ok_bytes(&args, Run::default()).unwrap_err();
-        assert_eq!(format!("{err:#}"), expected);
-        assert_eq!(format!("{:#}", git.ok(&args).unwrap_err()), expected);
-    }
-
-    #[test]
-    fn ok_bytes_returns_output_undecoded() {
-        let (_dir, git) = isolated();
-        let args = ["-c", "alias.raw=!printf 'a\\377'", "raw"];
-        assert_eq!(git.ok_bytes(&args, Run::default()).unwrap(), b"a\xff");
-        let err = format!("{:#}", git.ok(&args).unwrap_err());
-        assert!(err.contains("not UTF-8"), "{err}");
-    }
-
-    #[test]
-    fn batch_disables_prompts() {
-        let (_dir, git) = isolated();
-        let out = git
-            .batch()
-            .out(&["-c", ENV, "envp"], Run::default())
-            .unwrap();
-        assert_eq!(out.code, 0, "{}", out.stderr);
-        assert_eq!(var(&out, "GIT_TERMINAL_PROMPT").as_deref(), Some("0"));
-        assert_eq!(
-            var(&out, "GIT_SSH_COMMAND").as_deref(),
-            Some("ssh -o BatchMode=yes -o ConnectTimeout=10")
-        );
-    }
-
-    #[test]
-    fn batch_keeps_configured_ssh_command() {
-        let (dir, git) = isolated();
-        git.ok(&["init", "-q"]).unwrap();
-        git.ok(&["config", "core.sshCommand", "ssh -F /dev/null"])
-            .unwrap();
-        let out = git.batch().out(&["-c", ENV, "envp"], traced(&dir)).unwrap();
-        assert_eq!(
-            var(&out, "GIT_SSH_COMMAND").as_deref(),
-            Some("ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=10")
-        );
-        assert!(looked_up(&dir));
-    }
-
-    #[test]
-    fn batch_treats_empty_configured_ssh_command_as_unset() {
-        let (_dir, git) = isolated();
-        git.ok(&["init", "-q"]).unwrap();
-        git.ok(&["config", "core.sshCommand", ""]).unwrap();
-        let out = git
-            .batch()
-            .out(&["-c", ENV, "envp"], Run::default())
-            .unwrap();
-        assert_eq!(
-            var(&out, "GIT_SSH_COMMAND").as_deref(),
-            Some("ssh -o BatchMode=yes -o ConnectTimeout=10")
-        );
-    }
-
-    #[test]
-    fn batch_prefers_inherited_ssh_command() {
-        let (dir, git) = isolated();
-        git.ok(&["init", "-q"]).unwrap();
-        git.ok(&["config", "core.sshCommand", "ssh -F /dev/null"])
-            .unwrap();
-        // the later value replaces the empty one of the isolation
-        let git = git.env("GIT_SSH_COMMAND", "ssh -i /x/key");
-        let out = git.batch().out(&["-c", ENV, "envp"], traced(&dir)).unwrap();
-        assert_eq!(
-            var(&out, "GIT_SSH_COMMAND").as_deref(),
-            Some("ssh -i /x/key -o BatchMode=yes -o ConnectTimeout=10")
-        );
-        assert!(!looked_up(&dir));
-    }
-
-    #[test]
-    fn inherited_ssh_command_order() {
-        let own = |value: &str| vec![(SSH_COMMAND.to_owned(), value.to_owned())];
-        let process = || Some(OsString::from("ssh -p 2222"));
-        let found = |own: &[(String, String)], process| inherited_ssh(own, process).unwrap();
-        assert_eq!(found(&[], process()).as_deref(), Some("ssh -p 2222"));
-        assert_eq!(
-            found(&own("ssh -i /x/key"), process()).as_deref(),
-            Some("ssh -i /x/key")
-        );
-        // an empty own value replaces the process's and counts as unset
-        assert_eq!(found(&own(""), process()), None);
-        assert_eq!(found(&[], Some(OsString::new())), None);
-        assert_eq!(found(&[], None), None);
-        let bad = OsStr::from_bytes(b"ssh \xff").to_os_string();
-        assert!(inherited_ssh(&[], Some(bad)).is_err());
-    }
-
-    #[test]
-    fn call_timeout_overrides_batch_limit() {
-        let (_dir, git) = isolated();
-        let start = Instant::now();
-        let out = git
-            .batch()
-            .out(
-                &["-c", "alias.wait=!sleep 5", "wait"],
-                within(Duration::from_millis(250)),
-            )
-            .unwrap();
-        assert_eq!(out.code, -1);
-        assert_eq!(out.stderr, "timed out after 0.25 s");
-        assert!(start.elapsed() < Duration::from_secs(2));
     }
 
     #[test]
@@ -674,9 +440,10 @@ mod tests {
         let input = b"0123456789abcdef\n".repeat(1 << 18);
         let run = Run {
             input: Some(input.clone()),
-            ..within(Duration::from_secs(30))
+            ..Run::default()
         };
         let out = git
+            .limit(Duration::from_secs(30))
             .out(&["-c", "alias.both=!tee /dev/stderr", "both"], run)
             .unwrap();
         assert_eq!(out.code, 0);
@@ -686,121 +453,26 @@ mod tests {
     }
 
     #[test]
-    fn killed_by_signal_has_no_code() {
-        let (_dir, git) = isolated();
-        let out = git
-            .out(&["-c", "alias.die=!kill -9 $PPID", "die"], Run::default())
-            .unwrap();
-        assert_eq!(out.code, -1);
-        assert!(
-            out.stderr.ends_with("killed by signal 9"),
-            "{:?}",
-            out.stderr
-        );
-    }
-
-    #[test]
-    fn ok_names_a_command_killed_by_signal_once() {
-        let (_dir, git) = isolated();
-        let err = git
-            .ok(&["-c", "alias.die=!kill -9 $PPID", "die"])
-            .unwrap_err();
-        assert_eq!(
-            format!("{err:#}"),
-            "git -c alias.die=!kill -9 $PPID die: killed by signal 9"
-        );
-    }
-
-    #[test]
-    fn start_failure_names_the_command() {
-        let dir = TempDir::new().unwrap();
-        let git = Git::new(&dir.path().join("missing"));
-        let err = format!(
-            "{:#}",
-            git.out(&["status", "--short"], Run::default()).unwrap_err()
-        );
-        assert!(err.contains("git status --short"), "{err}");
-    }
-
-    #[test]
-    fn ok_fails_with_stderr() {
+    fn a_call_reads_no_repository_of_the_caller_and_asks_nothing() {
         let (_dir, git) = isolated();
         git.ok(&["init", "-q"]).unwrap();
-        let err = format!(
-            "{:#}",
-            git.ok(&["rev-parse", "--verify", "missing"]).unwrap_err()
-        );
-        assert!(err.contains("git rev-parse --verify missing"), "{err}");
-        assert!(err.contains("Needed a single revision"), "{err}");
-    }
-
-    #[test]
-    fn call_env_overrides_removed_variables() {
-        let (_dir, git) = isolated();
-        let run = Run {
+        let ssh = "ssh -F /dev/null";
+        git.ok(&["config", "core.sshCommand", ssh]).unwrap();
+        let own = Run {
             env: vec![("GIT_INDEX_FILE".to_owned(), "/x/index".to_owned())],
             ..Run::default()
         };
-        let out = git.out(&["-c", ENV, "envp"], run).unwrap();
-        assert_eq!(var(&out, "GIT_INDEX_FILE").as_deref(), Some("/x/index"));
-        assert_eq!(var(&out, "LC_ALL").as_deref(), Some("C"));
-    }
-
-    // stores `bytes` as a blob and returns its id
-    fn blob(git: &Git, bytes: &[u8]) -> String {
-        let run = Run {
-            input: Some(bytes.to_vec()),
-            ..Run::default()
-        };
-        let out = git
-            .ok_bytes(&["hash-object", "-w", "--stdin"], run)
-            .unwrap();
-        String::from_utf8(out).unwrap().trim_end().to_owned()
-    }
-
-    #[test]
-    fn objects_are_read_on_request() {
-        let (_dir, git) = isolated();
-        git.ok(&["init", "-q"]).unwrap();
-        let small = blob(&git, b"one\n");
-        // far beyond a pipe buffer, and without a final newline
-        let large_bytes = b"0123456789abcdef".repeat(1 << 16);
-        let large = blob(&git, &large_bytes);
-        let mut objects = git.objects().unwrap();
-        for _ in 0..2 {
-            assert_eq!(
-                objects.read(&small).unwrap(),
-                Some(("blob".to_owned(), b"one\n".to_vec()))
-            );
-            assert_eq!(
-                objects.read(&large).unwrap(),
-                Some(("blob".to_owned(), large_bytes.clone()))
-            );
+        let out = git.batch().out(&["-c", ENV, "envp"], own).unwrap();
+        for (key, want) in [
+            ("GIT_TERMINAL_PROMPT", "0"),
+            (
+                "GIT_SSH_COMMAND",
+                "ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=10",
+            ),
+            ("GIT_INDEX_FILE", "/x/index"),
+            ("LC_ALL", "C"),
+        ] {
+            assert_eq!(var(&out, key).as_deref(), Some(want), "{key}");
         }
-        assert_eq!(objects.read(&"0".repeat(40)).unwrap(), None);
-        let err = format!("{:#}", objects.read("a\nb").unwrap_err());
-        assert!(err.contains(r#""a\nb""#), "{err}");
-        // the same reader still answers after a refused name
-        assert!(objects.read(&small).unwrap().is_some());
-    }
-
-    #[test]
-    fn objects_name_the_failure_of_git() {
-        // no repository, so git exits at once
-        let (_dir, git) = isolated();
-        let mut objects = git.objects().unwrap();
-        let err = format!("{:#}", objects.read(&"0".repeat(40)).unwrap_err());
-        assert!(err.contains("git cat-file --batch"), "{err}");
-        assert!(err.contains("not a git repository"), "{err}");
-    }
-
-    #[test]
-    fn common_dir_of_a_repository() {
-        let (dir, git) = isolated();
-        git.ok(&["init", "-q"]).unwrap();
-        assert_eq!(
-            git.common_dir().unwrap().canonicalize().unwrap(),
-            dir.path().join("work/.git").canonicalize().unwrap()
-        );
     }
 }

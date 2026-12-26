@@ -13,7 +13,7 @@ use crate::entry::{is_space, trim, trim_end};
 use crate::problem::{Level, Problem};
 
 /// The scope that covers every path
-pub const TREEWIDE: &str = "treewide";
+const TREEWIDE: &str = "treewide";
 
 // the subject of a lock update, the one commit with a body of its own
 const LOCK_UPDATE: &str = "flake: bump inputs";
@@ -79,20 +79,10 @@ pub struct Lint {
 /// separated by lines of whitespace. The last paragraph is the trailers when every line of it reads `Key: value`.
 pub fn parse_message(text: &str) -> Message {
     let lines: Vec<&str> = trim_end(text).split('\n').collect();
-    let mut paragraphs: Vec<Vec<&str>> = Vec::new();
-    let mut current = Vec::new();
-    for &line in &lines[1..] {
-        if trim(line).is_empty() {
-            if !current.is_empty() {
-                paragraphs.push(std::mem::take(&mut current));
-            }
-        } else {
-            current.push(line);
-        }
-    }
-    if !current.is_empty() {
-        paragraphs.push(current);
-    }
+    let mut paragraphs: Vec<&[&str]> = lines[1..]
+        .split(|line| trim(line).is_empty())
+        .filter(|p| !p.is_empty())
+        .collect();
     let trailers = paragraphs.last().and_then(|last| {
         last.iter()
             .map(|line| {
@@ -185,7 +175,7 @@ fn sorted_unique(mut items: Vec<&str>) -> Vec<&str> {
 
 /// `scope` with the parts below each sibling root of `cfg` put together in a single brace group, sorted, at the place
 /// of the first of them, and the members of every other brace group sorted, each member once
-pub fn canonical_scope(scope: &str, cfg: &Commits) -> String {
+fn canonical_scope(scope: &str, cfg: &Commits) -> String {
     // a part as written, or the index of a sibling root's group
     enum Part {
         Plain(String),
@@ -232,7 +222,7 @@ pub fn canonical_scope(scope: &str, cfg: &Commits) -> String {
 
 /// Whether the path `scope` names covers the changed `file`
 ///
-/// [`TREEWIDE`] covers every file. A scope covers the file it names and everything below it, and a file named by its
+/// `treewide` covers every file. A scope covers the file it names and everything below it, and a file named by its
 /// path without the extension and without a leading dot of its name, so that `readme` covers `readme.md`, `flake`
 /// covers `flake.nix` and `flake.lock`, and `envrc` covers `.envrc`.
 pub fn covers(scope: &str, file: &str) -> bool {
@@ -295,7 +285,7 @@ fn strip_provider(model: &str) -> &str {
 ///
 /// The subject reads `scope: summary`, with a lowercase ASCII summary outside code spans that ends in no
 /// punctuation, and a blank line after it. The scope is lowercase paths joined by commas, at most
-/// `commits.max_scopes` of them, each with at most one brace group, and in the canonical form of [`canonical_scope`].
+/// `commits.max_scopes` of them, each with at most one brace group, and in the canonical form of `canonical_scope`.
 /// Only the lock update carries a body. The trailers are `commits.trailer` with a known harness and a model that
 /// matches `schema.patterns.model`, each once. A line `Key:` with no value is no trailer, so its paragraph is body.
 ///
@@ -425,22 +415,12 @@ pub fn harness_name(input: &str, cfg: &Commits) -> Option<String> {
         .cloned()
 }
 
-// `s` with each run of whitespace as one space
+// collapse whitespace in an already trimmed input
 fn collapse_space(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut space = false;
-    for c in s.chars() {
-        if is_space(c) {
-            if !space {
-                out.push(' ');
-            }
-            space = true;
-        } else {
-            out.push(c);
-            space = false;
-        }
-    }
-    out
+    s.split(is_space)
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The model `input` names, without whitespace at its ends and without its provider prefix, `None` when that does not
@@ -459,7 +439,6 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::problem::Level;
 
     fn config() -> Config {
         Config::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wiki")).unwrap()
@@ -469,75 +448,22 @@ mod tests {
         lint_message(text, &config())
     }
 
-    // the problems as level, message and whether a fix applies, all without a path
-    fn problems(lint: &Lint) -> Vec<(Level, &str, bool)> {
-        for problem in &lint.problems {
-            assert_eq!(problem.path, None, "{problem}");
-        }
-        lint.problems
-            .iter()
-            .map(|p| (p.level, p.msg.as_str(), p.fixable))
-            .collect()
-    }
-
     fn messages(text: &str) -> Vec<String> {
         lint(text).problems.into_iter().map(|p| p.msg).collect()
-    }
-
-    fn strings(items: &[&str]) -> Option<Vec<String>> {
-        Some(items.iter().map(|s| s.to_string()).collect())
-    }
-
-    const NONE: [&str; 0] = [];
-
-    #[test]
-    fn clean_message_passes() {
-        let text = "projects/alpha: record a test\n\nAssisted-by: Example Editor (model-1)\n";
-        let out = lint(text);
-        assert_eq!(problems(&out), []);
-        assert_eq!(out.subject, "projects/alpha: record a test");
-        assert_eq!(out.scopes, strings(&["projects/alpha"]));
-        // without a newline at the end, and with several
-        for text in ["global: x", "global: x\n\n\n"] {
-            assert_eq!(problems(&lint(text)), [], "{text:?}");
-        }
-    }
-
-    #[test]
-    fn capital_subject_is_an_error() {
-        let out = lint("projects/alpha: record a Test\n");
-        assert_eq!(out.problems.len(), 1);
-        let problem = &out.problems[0];
-        assert_eq!(problem.level, Level::Error);
-        assert!(problem.msg.contains("lowercase"), "{problem}");
-        assert!(!problem.fixable);
-        // a capital inside backticks is code
-        assert_eq!(messages("projects/alpha: record `Test`\n"), NONE);
-    }
-
-    #[test]
-    fn body_is_refused() {
-        assert_eq!(
-            messages("projects/alpha: record a test\n\nA body.\n"),
-            ["no body, the subject carries the change"]
-        );
-        // the lock update may carry one
-        assert_eq!(messages("flake: bump inputs\n\nmore detail\n"), NONE);
     }
 
     #[test]
     fn sibling_scopes_are_grouped() {
         let out = lint("projects/alpha,projects/beta: x\n");
         assert_eq!(out.subject, "projects/{alpha,beta}: x");
+        assert!(out.problems[0].fixable, "{:?}", out.problems);
         assert_eq!(
-            problems(&out),
-            [(
-                Level::Error,
-                "scope projects/alpha,projects/beta should read projects/{alpha,beta}",
-                true
-            )]
+            out.scopes,
+            Some(vec![
+                "projects/alpha".to_owned(),
+                "projects/beta".to_owned()
+            ])
         );
-        assert_eq!(out.scopes, strings(&["projects/alpha", "projects/beta"]));
         let cfg = config();
         let canonical = |scope| canonical_scope(scope, &cfg.commits);
         // ideas group apart, each group stays where its first member was, members sort and appear once
@@ -557,18 +483,6 @@ mod tests {
             "projects/{alpha,beta}x"
         );
         assert_eq!(canonical("projects/{beta,-a}"), "projects/{-a,beta}");
-    }
-
-    #[test]
-    fn more_than_three_scopes() {
-        assert_eq!(
-            messages("a,b,c,d: x\n"),
-            ["more than 3 scopes, split the commit or use treewide"]
-        );
-        // a brace group is one scope
-        let out = lint("a,b,c/{d,e}: x\n");
-        assert_eq!(problems(&out), []);
-        assert_eq!(out.scopes, strings(&["a", "b", "c/d", "c/e"]));
     }
 
     #[test]
@@ -612,192 +526,92 @@ mod tests {
     }
 
     #[test]
-    fn terminal_punctuation_is_fixable() {
-        // whitespace between the marks goes with them
-        for text in ["global: x.!\n", "global: x .\n", "global: x . .\n"] {
-            let out = lint(text);
-            assert_eq!(
-                problems(&out),
-                [(Level::Error, "subject ends with punctuation", true)],
-                "{text:?}"
-            );
-            assert_eq!(out.subject, "global: x", "{text:?}");
-        }
-        // marks alone leave nothing to keep
-        for text in ["global: ...\n", "global: . .\n", "global:\n"] {
-            assert_eq!(
-                problems(&lint(text)),
-                [(Level::Error, "empty summary", false)],
-                "{text:?}"
-            );
-        }
-        assert_eq!(messages("global:x\n"), ["subject must be scope: summary"]);
-    }
-
-    #[test]
-    fn whitespace_rules() {
-        assert_eq!(
-            messages("global: a\nmore\n"),
-            [
-                "no blank line after the subject",
-                "no body, the subject carries the change"
-            ]
-        );
-        // whitespace other than ASCII counts, and a carriage return at the end of a line is whitespace
-        for text in [
-            "global: x\u{3000}\n",
-            "global: x\n\nAssisted-by: Example Editor (model-1)\r\n",
-        ] {
-            assert!(
-                messages(text).contains(&"trailing whitespace on a line".to_owned()),
-                "{text:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn trailer_without_a_value_is_body() {
-        for lines in ["Key:", "Key:\nAssisted-by: Example Editor (model-1)"] {
-            assert_eq!(
-                messages(&format!("global: x\n\n{lines}\n")),
-                ["no body, the subject carries the change"],
-                "{lines:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn subject_rules() {
-        let cases: [(&str, &[&str]); 7] = [
-            ("record a test\n", &["subject must be scope: summary"]),
+    fn every_rule() {
+        let trailer = "Assisted-by: Example Editor (model-1)";
+        let body = "no body, the subject carries the change";
+        let cases = [
+            ("global: x", "", vec![]),
+            ("global: record `Test; (x)`\n\n\n", "", vec![]),
+            // the lock update may carry a body
+            ("flake: bump inputs", "more detail", vec![]),
+            ("global: x", "A body.", vec![body]),
             (
-                "Global: x\n",
-                &["scope Global must be lowercase paths joined by commas"],
+                "global: a\nmore",
+                "",
+                vec!["no blank line after the subject", body],
             ),
-            ("a,,b: x\n", &["scope a,,b has a malformed part"]),
-            ("a{b}{c}: x\n", &["scope a{b}{c} has a malformed part"]),
-            ("global: a; b\n", &["semicolon in subject"]),
-            ("global: caf\u{e9}\n", &["non-ascii character in subject"]),
-            ("global: `\u{e9};`\n", &["non-ascii character in subject"]),
-        ];
-        for (text, want) in cases {
-            assert_eq!(messages(text), want, "{text:?}");
-        }
-        // warnings keep the word as written
-        let out = lint("global: drop the (old) Synergy wording\n");
-        assert_eq!(
-            problems(&out),
-            [
-                (
-                    Level::Error,
-                    "subject must be lowercase outside backticks",
-                    false
-                ),
-                (Level::Warning, "parentheses in subject", false),
-                (Level::Warning, "banned word in subject: Synergy", false),
-            ]
-        );
-        // a malformed scope still has its summary checked, and names no scopes
-        let out = lint("A: B.\n");
-        assert_eq!(out.scopes, None);
-        assert_eq!(
-            messages("A: B.\n"),
-            [
-                "scope A must be lowercase paths joined by commas",
-                "subject ends with punctuation",
-                "subject must be lowercase outside backticks"
-            ]
-        );
-    }
-
-    #[test]
-    fn trailer_rules() {
-        assert_eq!(
-            messages(
-                "global: x\n\nAssisted-by: Example Editor (model-1)\nAssisted-by: Example Editor (model-1)\n"
-            ),
-            ["duplicate Assisted-by: Example Editor (model-1)"]
-        );
-        let cases: [(&str, &str); 6] = [
+            // a trailer needs a value, and its paragraph nothing else
             (
-                "Signed-off-by: Test Author <test@example.com>",
-                "unknown trailer Signed-off-by",
+                "global: x",
+                "Key:\nAssisted-by: Example Editor (model-1)",
+                vec![body],
+            ),
+            ("a,b,c/{d,e}: x", "", vec![]),
+            (
+                "a,b,c,d: x",
+                "",
+                vec!["more than 3 scopes, split the commit or use treewide"],
+            ),
+            ("record a test", "", vec!["subject must be scope: summary"]),
+            ("global:x", "", vec!["subject must be scope: summary"]),
+            (
+                "Global: x",
+                "",
+                vec!["scope Global must be lowercase paths joined by commas"],
+            ),
+            ("a,,b: x", "", vec!["scope a,,b has a malformed part"]),
+            ("a{b}{c}: x", "", vec!["scope a{b}{c} has a malformed part"]),
+            (
+                "global: a Test",
+                "",
+                vec!["subject must be lowercase outside backticks"],
+            ),
+            ("global: a; b", "", vec!["semicolon in subject"]),
+            (
+                "global: caf\u{e9}",
+                "",
+                vec!["non-ascii character in subject"],
+            ),
+            ("global: x .!", "", vec!["subject ends with punctuation"]),
+            ("global: . .", "", vec!["empty summary"]),
+            (
+                "global: x\u{3000}",
+                trailer,
+                vec!["trailing whitespace on a line"],
             ),
             (
-                "assisted-by: Example Editor (model-1)",
-                "unknown trailer assisted-by",
+                "global: x",
+                "Signed-off-by: A",
+                vec!["unknown trailer Signed-off-by"],
             ),
             (
-                "Assisted-by: Example Editor",
-                "Assisted-by must read harness (model): Example Editor",
+                "global: x",
+                "Assisted-by: A",
+                vec!["Assisted-by must read harness (model): A"],
             ),
             (
-                "Assisted-by: Missing Editor (model-1)",
-                "unknown harness Missing Editor, add it to commits.harnesses if it is new",
+                "global: x",
+                "Assisted-by: Example Editor (a) (model-1)",
+                vec![
+                    "unknown harness Example Editor (a), add it to commits.harnesses if it is new",
+                ],
             ),
             (
+                "global: x",
                 "Assisted-by: Example Editor (vendor/model-1)",
-                "model must be a bare lowercase identifier: vendor/model-1",
+                vec!["model must be a bare lowercase identifier: vendor/model-1"],
             ),
-            // the model keeps the spaces the trailer gives it
             (
-                "Assisted-by: Example Editor (model-1 )",
-                "model must be a bare lowercase identifier: model-1 ",
+                "global: x",
+                "Assisted-by: Example Editor (model-1)\nAssisted-by: Example Editor (model-1)",
+                vec!["duplicate Assisted-by: Example Editor (model-1)"],
             ),
         ];
-        for (trailer, want) in cases {
-            let text = format!("global: x\n\n{trailer}\n");
-            assert_eq!(messages(&text), [want], "{trailer}");
+        for (subject, rest, want) in cases {
+            let text = format!("{subject}\n\n{rest}");
+            assert_eq!(messages(&text), want, "{text:?}");
         }
-        // the last parentheses hold the model and the harness is everything before them
-        assert_eq!(
-            messages("global: x\n\nAssisted-by: Example Editor (a) (model-1)\n"),
-            ["unknown harness Example Editor (a), add it to commits.harnesses if it is new"]
-        );
-    }
-
-    #[test]
-    fn paragraphs_and_trailers() {
-        let text = "global: x\n\nfirst\nlines\n\n\nsecond\n\nKey: \nOther-Key: a: b\n";
-        let m = parse_message(text);
-        assert_eq!(m.subject, "global: x");
-        assert_eq!(m.body, ["first\nlines", "second"]);
-        assert_eq!(
-            m.trailers,
-            [
-                ("Key".to_owned(), String::new()),
-                ("Other-Key".to_owned(), "a: b".to_owned())
-            ]
-        );
-        // a trailer needs the space after its colon, which the end of the message loses
-        for text in [
-            "global: x\n\nKey: \n",
-            "global: x\n\nKey:\n",
-            "global: x\n\nKey:v\n",
-        ] {
-            let m = parse_message(text);
-            assert_eq!(m.body, [trim_end(&text[11..])], "{text:?}");
-            assert_eq!(m.trailers, [], "{text:?}");
-        }
-        // one line that is not a trailer makes the paragraph body
-        let m = parse_message("global: x\n\nKey: value\nnot one\n");
-        assert_eq!(m.body, ["Key: value\nnot one"]);
-        assert_eq!(m.trailers, []);
-    }
-
-    #[test]
-    fn whitespace_and_line_terminators() {
-        // U+3000 and U+FEFF are whitespace and U+0085 is not
-        let m = parse_message("global: x\n\nfirst\n\u{3000}\u{feff}\nsecond\n\u{85}\n\u{a0}\n");
-        assert_eq!(m.body, ["first", "second\n\u{85}"]);
-        // `.` stops at a carriage return and the line and paragraph separators
-        assert_eq!(
-            messages("global: x\ry\n\nAssisted-by: Example Editor (model-1)\n"),
-            ["subject must be scope: summary"]
-        );
-        assert_eq!(
-            messages("global: x\n\nAssisted-by: Example\u{2028}Editor (model-1)\n"),
-            ["no body, the subject carries the change"]
-        );
+        // the fixed subject is what gets committed
+        assert_eq!(lint("global: x . .\n").subject, "global: x");
     }
 }

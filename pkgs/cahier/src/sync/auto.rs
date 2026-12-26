@@ -8,9 +8,9 @@ use serde::Serialize;
 
 use super::state::Status;
 use super::{Outcome, Refs, SyncOptions, counts, off_branch, run};
-use crate::cli::cahier;
 use crate::config::Config;
 use crate::git::{BATCH_LIMIT, Git, contains, rev};
+use crate::shell::cahier;
 
 /// Age from which `context` fetches again
 const STALE: TimeDelta = TimeDelta::seconds(60);

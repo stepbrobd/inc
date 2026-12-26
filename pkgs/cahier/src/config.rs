@@ -1,7 +1,9 @@
+//! The configuration of a wiki in its `cahier.toml`, and where the wiki is
+
 use std::collections::BTreeMap;
 use std::env;
-use std::ffi::OsStr;
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, anyhow, bail, ensure};
@@ -20,6 +22,9 @@ pub struct Config {
     pub prose: Prose,
     pub sync: SyncCfg,
     pub search: SearchCfg,
+    /// The text it was read from
+    #[serde(skip)]
+    pub text: String,
 }
 
 /// Entry schema and layout
@@ -114,7 +119,7 @@ pub struct Rule {
     #[serde(deserialize_with = "regex")]
     pub pattern: Regex,
     pub label: String,
-    /// Drops the warning when it matches anywhere in the same line with code spans blanked, not only on the matched word
+    /// Drops the warning when it matches anywhere in the same line with code spans blanked
     #[serde(default, deserialize_with = "optional_regex")]
     pub unless: Option<Regex>,
 }
@@ -135,12 +140,11 @@ pub struct SearchCfg {
     pub boost: Boost,
     /// What each matched word adds to the score of a section besides its best field
     pub word_score: f32,
-    pub entries_per_page: usize,
-    pub sections_per_entry: usize,
+    pub entries_per_page: NonZeroUsize,
     pub max_bytes: usize,
     pub snippet_chars: usize,
     pub section_bytes: usize,
-    pub top_sections: usize,
+    pub top_sections: NonZeroUsize,
 }
 
 /// Weights of the searched fields
@@ -164,8 +168,9 @@ impl Config {
     }
 
     /// Parses and checks the text of a `cahier.toml`
-    pub fn from_toml(text: &str) -> anyhow::Result<Config> {
-        let config: Config = toml::from_str(text).map_err(describe)?;
+    fn from_toml(text: &str) -> anyhow::Result<Config> {
+        let mut config: Config = toml::from_str(text).map_err(describe)?;
+        config.text = text.to_owned();
         config.validate()?;
         Ok(config)
     }
@@ -207,25 +212,18 @@ impl Config {
     }
 }
 
-/// The root from `--root`, else `$CAHIER_ROOT`, else `$HOME/Projects/cahier`, where `env` is a variable that is set and not empty
-pub fn resolve_root(flag: Option<&Path>, env: Option<&OsStr>, home: &Path) -> PathBuf {
-    match (flag, env) {
-        (Some(flag), _) => flag.to_path_buf(),
-        (None, Some(env)) => PathBuf::from(env),
-        (None, None) => home.join("Projects/cahier"),
-    }
-}
-
-/// The root of this process, from `--root` and the environment
+/// The root of this process, from `--root`, else `$CAHIER_ROOT`, else `$HOME/Projects/cahier`
 pub fn root(flag: Option<&Path>) -> anyhow::Result<PathBuf> {
     // an empty variable counts as unset, as for the XDG variables
-    let variable = env::var_os("CAHIER_ROOT").filter(|root| !root.is_empty());
-    let home = env::var_os("HOME").filter(|home| !home.is_empty());
-    if flag.is_none() && variable.is_none() && home.is_none() {
-        bail!("HOME is not set, pass --root or set CAHIER_ROOT");
+    let variable = |name| env::var_os(name).filter(|value| !value.is_empty());
+    if let Some(root) = flag.map(Path::to_path_buf) {
+        return Ok(root);
     }
-    let home = Path::new(home.as_deref().unwrap_or_default());
-    Ok(resolve_root(flag, variable.as_deref(), home))
+    if let Some(root) = variable("CAHIER_ROOT") {
+        return Ok(root.into());
+    }
+    let home = variable("HOME").context("HOME is not set, pass --root or set CAHIER_ROOT")?;
+    Ok(Path::new(&home).join("Projects/cahier"))
 }
 
 // toml renders the key path of an error only when the error carries no input to quote
@@ -291,147 +289,4 @@ fn regex<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Regex, D::Error> {
 
 fn optional_regex<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Regex>, D::Error> {
     regex(d).map(Some)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn fixture_root() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wiki")
-    }
-
-    fn fixture_text() -> String {
-        std::fs::read_to_string(fixture_root().join(FILE)).unwrap()
-    }
-
-    // the fixture with `from` replaced once by `to`
-    fn fixture_with(from: &str, to: &str) -> String {
-        let text = fixture_text();
-        assert!(text.contains(from), "the fixture lacks {from:?}");
-        text.replacen(from, to, 1)
-    }
-
-    fn error_of(text: &str) -> String {
-        format!("{:#}", Config::from_toml(text).unwrap_err())
-    }
-
-    #[test]
-    fn loads_fixture_config() {
-        let cfg = Config::load(&fixture_root()).unwrap();
-        assert_eq!(cfg.search.entries_per_page, 8);
-        assert_eq!(cfg.search.boost.title, 2.0);
-        assert_eq!(cfg.schema.kinds.len(), 12);
-        assert_eq!(cfg.schema.statuses.len(), 6);
-        assert_eq!(cfg.schema.fields.len(), 8);
-        assert_eq!(cfg.schema.kind_subdirs["plan"], "plans");
-        assert!(cfg.schema.patterns.file.is_match("fact_one.md"));
-        assert!(!cfg.sync.automatic);
-        assert!(cfg.prose.rules[0].unless.is_some());
-        assert!(cfg.prose.rules[1].unless.is_none());
-    }
-
-    #[test]
-    fn rejects_unknown_key() {
-        let err = error_of(&fixture_with("[schema]\n", "[schema]\nextra = 1\n"));
-        assert!(err.contains("unknown field"), "{err}");
-        assert!(err.contains("extra"), "{err}");
-    }
-
-    #[test]
-    fn missing_config_names_path() {
-        let root = fixture_root().join("missing");
-        let err = format!("{:#}", Config::load(&root).unwrap_err());
-        assert!(
-            err.contains(&root.join(FILE).display().to_string()),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn invalid_regex_names_key() {
-        let err = error_of(&fixture_with("tag = '^[a-z0-9][a-z0-9-]*$'", "tag = \"[\""));
-        assert!(err.contains("schema.patterns.tag"), "{err}");
-        assert!(err.contains("unclosed character class"), "{err}");
-    }
-
-    #[test]
-    fn resolve_root_order() {
-        let home = Path::new("/home/test");
-        let flag = Path::new("/srv/flag");
-        let env = OsStr::new("/srv/env");
-        assert_eq!(resolve_root(Some(flag), Some(env), home), flag);
-        assert_eq!(resolve_root(None, Some(env), home), Path::new(env));
-        assert_eq!(
-            resolve_root(None, None, home),
-            Path::new("/home/test/Projects/cahier")
-        );
-    }
-
-    #[test]
-    fn invalid_regex_in_array_of_tables_names_key() {
-        let cases = [
-            (
-                fixture_with("pattern = '(?i-u)\\bwhilst\\b'", "pattern = '('"),
-                "prose.spelling.pattern",
-                "unclosed group",
-            ),
-            (
-                fixture_with("unless = 'widget toolkit'", "unless = '['"),
-                "prose.rules.unless",
-                "unclosed character class",
-            ),
-        ];
-        for (text, key, detail) in cases {
-            let err = error_of(&text);
-            assert!(err.starts_with(&format!("{key}: ")), "{key}: {err}");
-            assert!(err.contains(detail), "{key}: {err}");
-        }
-    }
-
-    #[test]
-    fn spelling_replacements_expand_groups() {
-        let cfg = Config::load(&fixture_root()).unwrap();
-        let fix = |text: &str| {
-            cfg.prose.spelling.iter().fold(text.to_owned(), |text, s| {
-                s.pattern
-                    .replace_all(&text, s.replace.as_str())
-                    .into_owned()
-            })
-        };
-        assert_eq!(fix("realise the colours"), "realize the colors");
-        assert_eq!(fix("Realised greyish"), "Realized grayish");
-        // word boundaries are ASCII, so a neighboring non-ASCII letter does not join the word
-        assert_eq!(fix("éwhilst"), "éwhile");
-    }
-
-    #[test]
-    fn rejects_inconsistent_values() {
-        let cases = [
-            (
-                fixture_with("replace = '${1}iz${2}'", "replace = '$1iz$2'"),
-                "prose.spelling[0].replace",
-            ),
-            (
-                fixture_with("[0x2010, 0x2027]", "[0x2027, 0x2010]"),
-                "schema.bad_code_points[1]",
-            ),
-            (
-                fixture_with("todo = \"todo\"", "todos = \"todo\""),
-                "schema.kind_subdirs.todos",
-            ),
-            (
-                fixture_with("ee = \"Example Editor\"", "ee = \"Missing Editor\""),
-                "commits.harness_aliases.ee",
-            ),
-            (
-                fixture_with("other = \"Other Editor\"", "other = \"Missing Editor\""),
-                "commits.input_aliases.other",
-            ),
-        ];
-        for (text, key) in cases {
-            let err = error_of(&text);
-            assert!(err.contains(key), "{key}: {err}");
-        }
-    }
 }

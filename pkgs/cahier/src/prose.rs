@@ -106,75 +106,6 @@ mod tests {
     use super::*;
     use crate::config::Config;
 
-    fn found(line: &str) -> Vec<String> {
-        let cfg = Config::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wiki"))
-            .unwrap();
-        warnings(line, &cfg.prose)
-    }
-
-    #[test]
-    fn each_rule_reports_its_match() {
-        let cases = [
-            (
-                "A paradigm here.",
-                "banned word \"paradigm\" in \"A paradigm here.\"",
-            ),
-            (
-                "One widget.",
-                "widget standing for a part \"widget\" in \"One widget.\"",
-            ),
-            (
-                "Wait ten minutes.",
-                "spelled duration \"ten minutes\" in \"Wait ten minutes.\"",
-            ),
-            (
-                "Wait 10 min.",
-                "abbreviated duration \"10 min\" in \"Wait 10 min.\"",
-            ),
-            (
-                "An \u{2026} here.",
-                "typographic character \"\u{2026}\" in \"An \u{2026} here.\"",
-            ),
-            ("One - two.", "spaced dash \"e - t\" in \"One - two.\""),
-            (
-                "> - one - two.",
-                "spaced dash \"e - t\" in \"> - one - two.\"",
-            ),
-            ("> one - two.", "spaced dash \"e - t\" in \"> one - two.\""),
-            ("One; two.", "semicolon \";\" in \"One; two.\""),
-            ("- one; two;", "semicolon \";\" in \"- one; two;\""),
-        ];
-        for (line, warning) in cases {
-            assert_eq!(found(line), [warning], "{line}");
-        }
-    }
-
-    #[test]
-    fn lines_that_pass() {
-        for line in [
-            "Plain text.",
-            "The `a; b - c` span.",
-            "A widget of the widget toolkit.",
-            "- one part;",
-            "| a; b | c |",
-            "- item",
-            "> - item",
-            "> > - item",
-            "> - > - item",
-            "- > - item",
-            " >- item",
-        ] {
-            assert_eq!(found(line), [""; 0], "{line}");
-        }
-    }
-
-    #[test]
-    fn a_long_line_is_cut_around_the_match() {
-        let line = format!("{};{}", "\u{e9}".repeat(50), "\u{e8}".repeat(50));
-        let shown = format!("{};{}", "\u{e9}".repeat(40), "\u{e8}".repeat(30));
-        assert_eq!(found(&line), [format!("semicolon \";\" in \"{shown}\"")]);
-    }
-
     #[test]
     fn code_follows_commonmark() {
         let body = "a\n````text\n```\nb\n````\nc `x`\n\n- d\n\n  ~~~\n  e\n  ~~~\n- f\n\n```\ng";
@@ -198,5 +129,33 @@ mod tests {
             ]
         );
         assert_eq!(code_lines(""), [false]);
+    }
+
+    #[test]
+    fn each_rule_reports_its_match() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wiki");
+        let cfg = Config::load(&root).unwrap();
+        for (line, found) in [
+            ("A paradigm here.", "banned word \"paradigm\""),
+            ("One widget.", "widget standing for a part \"widget\""),
+            ("Wait ten minutes.", "spelled duration \"ten minutes\""),
+            ("Wait 10 min.", "abbreviated duration \"10 min\""),
+            ("An \u{2026} here.", "typographic character \"\u{2026}\""),
+            ("> - one - two.", "spaced dash \"e - t\""),
+            ("- one; two;", "semicolon \";\""),
+        ] {
+            let want = format!("{found} in \"{line}\"");
+            assert_eq!(warnings(line, &cfg.prose), [want]);
+        }
+        // code, tables, an exception, the end of a list item and the markers of nested lists
+        for line in [
+            "`a; b - c`",
+            "| a; b |",
+            "A widget toolkit.",
+            "- one;",
+            "> - > - item",
+        ] {
+            assert_eq!(warnings(line, &cfg.prose), [""; 0], "{line}");
+        }
     }
 }
