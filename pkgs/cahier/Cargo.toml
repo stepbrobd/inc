@@ -14,6 +14,8 @@ path = "src/main.rs"
 anyhow                 = "1.0"
 chrono                 = { version = "0.4", default-features = false, features = ["clock"] }
 clap                   = { version = "4.6", features = ["derive", "env"] }
+clap_complete          = "4.6"
+clap_complete_nushell  = "4.6"
 dprint-plugin-markdown = "0.31"
 nix                    = { version = "0.32", features = ["signal"] }
 pulldown-cmark         = { version = "0.13", default-features = false }

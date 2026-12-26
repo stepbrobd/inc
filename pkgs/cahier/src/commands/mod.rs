@@ -7,9 +7,11 @@ use serde::Serialize;
 
 pub mod check;
 pub mod commit;
+pub mod completions;
 pub mod context;
 pub mod find;
 pub mod fmt;
+pub mod graph;
 pub mod index;
 pub mod list;
 pub mod log;

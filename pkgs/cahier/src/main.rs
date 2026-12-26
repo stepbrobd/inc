@@ -10,6 +10,9 @@ use clap::Parser;
 fn main() -> ExitCode {
     // clap exits with 2 on a usage error and with 0 after printing help
     let cli = Cli::parse();
+    if let Command::Completions(args) = &cli.command {
+        return finish(commands::completions::run(args));
+    }
     let (root, config) = match load_config(&cli) {
         Ok(loaded) => loaded,
         Err(err) => {
@@ -28,9 +31,15 @@ fn main() -> ExitCode {
         Command::List(args) => commands::list::run(&root, &config, cli.json, args),
         Command::Tags(args) => commands::tags::run(&root, &config, cli.json, args),
         Command::Read(args) => commands::read::run(&root, &config, cli.json, args),
+        Command::Graph(args) => commands::graph::run(&root, &config, cli.json, args),
         Command::Sync(args) => commands::sync::run(&root, &config, cli.json, args),
         Command::Status => commands::status::run(&root, &config, cli.json),
+        Command::Completions(args) => commands::completions::run(args),
     };
+    finish(result)
+}
+
+fn finish(result: anyhow::Result<Exit>) -> ExitCode {
     // an error is a check that could not run, which fails like a failed one
     match result {
         Ok(exit) => exit.into(),

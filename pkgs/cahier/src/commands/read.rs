@@ -137,8 +137,9 @@ pub fn run(root: &Path, cfg: &Config, json: bool, args: &ReadArgs) -> anyhow::Re
     Ok(exit)
 }
 
-// the repository path of the entry that `named` names, as a repository path or as a path to a file below `root`
-fn entry_path(root: &Path, snapshot: &Snapshot, named: &str) -> Result<String, String> {
+/// The repository path of the entry that `named` names, as a repository path or as a path to a file below `root`, a
+/// canonical path
+pub(crate) fn entry_path(root: &Path, snapshot: &Snapshot, named: &str) -> Result<String, String> {
     if snapshot.bytes(named).is_some() {
         return Ok(named.to_owned());
     }

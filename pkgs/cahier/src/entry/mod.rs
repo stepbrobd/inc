@@ -13,7 +13,7 @@ use crate::problem::Problem;
 use crate::snapshot::Snapshot;
 use spelling::Spelling;
 use validate::Layout;
-pub(crate) use validate::valid_date;
+pub(crate) use validate::{links, valid_date};
 
 /// The statuses that searches and listings hide unless asked for
 pub(crate) const HIDDEN: [&str; 2] = ["stale", "superseded"];

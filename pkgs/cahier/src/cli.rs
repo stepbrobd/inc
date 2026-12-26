@@ -1,7 +1,7 @@
 use std::path::{self, Path, PathBuf};
 use std::sync::OnceLock;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 /// The root the caller gave with `--root`
 static ROOT: OnceLock<String> = OnceLock::new();
@@ -70,10 +70,14 @@ pub enum Command {
     List(ListArgs),
     /// List tags with entry counts
     Tags(TagsArgs),
+    /// Show the links between entries
+    Graph(GraphArgs),
     /// Fetch, replay and push the branch
     Sync(SyncArgs),
     /// Print the sync state
     Status,
+    /// Print the completions of a shell
+    Completions(CompletionsArgs),
 }
 
 #[derive(Debug, Args)]
@@ -271,6 +275,38 @@ pub struct TagsArgs {
 
     #[command(flatten)]
     pub page: PageArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct GraphArgs {
+    /// Entry whose links to show, the whole wiki in short when none is named
+    #[arg(value_name = "PATH", conflicts_with = "project")]
+    pub path: Option<PathBuf>,
+
+    /// Links to follow from PATH, up to 5
+    #[arg(long, value_name = "N", default_value_t = 1, requires = "path")]
+    #[arg(value_parser = clap::value_parser!(u8).range(1..=5))]
+    pub depth: u8,
+
+    /// Only entries of this project and what they are linked with
+    #[arg(short, long)]
+    pub project: Option<String>,
+
+    #[command(flatten)]
+    pub page: PageArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct CompletionsArgs {
+    pub shell: Shell,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum Shell {
+    Bash,
+    Fish,
+    Nushell,
+    Zsh,
 }
 
 #[derive(Debug, Args)]

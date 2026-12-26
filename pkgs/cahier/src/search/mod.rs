@@ -8,7 +8,7 @@ mod words;
 
 use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -40,15 +40,21 @@ impl SearchIndex {
     /// The index lives in the cache directory of the user, see [`cache::cache_dir`]. When another process updates it
     /// for more than 10 seconds, the result is the last commit with a warning.
     pub fn open(root: &Path, cfg: &Config) -> anyhow::Result<Opened> {
-        let xdg = env::var_os("XDG_CACHE_HOME").filter(|dir| Path::new(dir).is_absolute());
-        let home = env::var_os("HOME").filter(|home| !home.is_empty());
-        if xdg.is_none() && home.is_none() {
-            bail!("Neither XDG_CACHE_HOME nor HOME is set, one has to hold the search cache");
-        }
-        let root = fs::canonicalize(root)
-            .with_context(|| format!("Cannot resolve the root {}", root.display()))?;
-        let home = home.unwrap_or_default();
-        let dir = cache::cache_dir(xdg.as_deref(), Path::new(&home), &root);
+        let (root, dir) = cache_dir(root)?;
         cache::open(&dir, &root, cfg, WAIT)
     }
+}
+
+/// The canonical form of `root` and the cache directory of the wiki there, see [`cache::cache_dir`]
+pub(crate) fn cache_dir(root: &Path) -> anyhow::Result<(PathBuf, PathBuf)> {
+    let xdg = env::var_os("XDG_CACHE_HOME").filter(|dir| Path::new(dir).is_absolute());
+    let home = env::var_os("HOME").filter(|home| !home.is_empty());
+    if xdg.is_none() && home.is_none() {
+        bail!("Neither XDG_CACHE_HOME nor HOME is set, one has to hold the cache");
+    }
+    let root = fs::canonicalize(root)
+        .with_context(|| format!("Cannot resolve the root {}", root.display()))?;
+    let home = home.unwrap_or_default();
+    let dir = cache::cache_dir(xdg.as_deref(), Path::new(&home), &root);
+    Ok((root, dir))
 }

@@ -213,8 +213,8 @@ fn invalid(args: &ListArgs, cfg: &Config, snapshot: &Snapshot) -> Option<String>
     None
 }
 
-// whether an entry lies below `projects/<name>/` or `ideas/<name>/`
-fn has_dir(snapshot: &Snapshot, name: &str) -> bool {
+/// Whether an entry lies below `projects/<name>/` or `ideas/<name>/`
+pub(crate) fn has_dir(snapshot: &Snapshot, name: &str) -> bool {
     let dirs = [format!("projects/{name}/"), format!("ideas/{name}/")];
     snapshot
         .paths()

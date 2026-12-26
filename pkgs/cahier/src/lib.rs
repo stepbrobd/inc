@@ -15,6 +15,7 @@ pub mod entry;
 pub mod exit;
 pub mod fmt;
 pub mod git;
+pub mod graph;
 pub mod head;
 pub mod history;
 pub mod index;

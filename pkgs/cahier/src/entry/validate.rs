@@ -450,19 +450,26 @@ fn check_links(
     known: &mut dyn FnMut(&str) -> bool,
     out: &mut Report,
 ) {
-    let dir = path.rfind('/').map_or("", |at| &path[..at]);
     for (i, line) in lines.iter().enumerate().skip(body) {
-        for caps in LINK.captures_iter(line) {
-            let target = &caps[1];
-            if SCHEME.is_match(target) || target.starts_with('#') {
-                continue;
-            }
-            let file = target.split_once('#').map_or(target, |(file, _)| file);
-            if file.ends_with(".md") && !known(&resolve(dir, file)) {
+        for (target, file) in links(path, line) {
+            if !known(&file) {
                 out.push(format!("broken link {target} on line {}", i + 1));
             }
         }
     }
+}
+
+/// The links to markdown files in `line` of the entry at `path`, each target as written and the path it names
+pub(crate) fn links<'a>(path: &str, line: &'a str) -> impl Iterator<Item = (&'a str, String)> {
+    let dir = path.rfind('/').map_or("", |at| &path[..at]);
+    LINK.captures_iter(line).filter_map(move |caps| {
+        let target = caps.get(1).expect("the pattern has one group").as_str();
+        if SCHEME.is_match(target) || target.starts_with('#') {
+            return None;
+        }
+        let file = target.split_once('#').map_or(target, |(file, _)| file);
+        file.ends_with(".md").then(|| (target, resolve(dir, file)))
+    })
 }
 
 // `rel` taken from the directory `base`, where empty and `.` segments drop out and `..` above the root stays there
