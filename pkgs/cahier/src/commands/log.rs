@@ -9,8 +9,7 @@ use crate::cli::LogArgs;
 use crate::commands::check::shown;
 use crate::config::Config;
 use crate::exit::Exit;
-use crate::git::Git;
-use crate::head::rev;
+use crate::git::{Git, rev};
 use crate::history::{self, BadRange, Depth};
 use crate::problem::{Level, Problem};
 

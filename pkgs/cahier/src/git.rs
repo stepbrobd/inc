@@ -1,16 +1,16 @@
+//! The only place that runs git
+
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail, ensure};
-use nix::errno::Errno;
-use nix::sys::signal::{Signal, killpg};
-use nix::unistd::Pid;
+
+use crate::process::{self, Limit, Out, drain};
 
 /// Limit of the calls of a command that somebody waits for or a timer starts
 pub const BATCH_LIMIT: Duration = Duration::from_secs(60);
@@ -23,10 +23,7 @@ const SSH_COMMAND: &str = "GIT_SSH_COMMAND";
 // variables that would point git at another repository, index or prefix than the root's
 const REMOVED: [&str; 4] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"];
 
-// longest pause between two checks for the exit of a call that has a limit
-const POLL: Duration = Duration::from_millis(20);
-
-/// Runs git in the root of a wiki checkout, the only place in the crate that does
+/// Runs git in the root of a wiki checkout
 #[derive(Debug, Clone)]
 pub struct Git {
     program: &'static str,
@@ -47,15 +44,6 @@ pub struct Run {
     pub timeout: Option<Duration>,
 }
 
-/// Result of a call that ran, whatever its exit code
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Out {
-    /// Exit code, -1 for a call over its limit or killed by a signal
-    pub code: i32,
-    pub stdout: Vec<u8>,
-    pub stderr: String,
-}
-
 impl Git {
     pub fn new(root: &Path) -> Git {
         Git {
@@ -67,7 +55,7 @@ impl Git {
         }
     }
 
-    /// The same runner for a program that runs git itself, whose errors still name git
+    /// The same runner for a program that runs git itself
     pub(crate) fn program(mut self, program: &'static str) -> Git {
         self.program = program;
         self
@@ -129,12 +117,8 @@ impl Git {
                     // read under the call's own variables, as git would read it for the call
                     let mut lookup = self.env.clone();
                     lookup.extend(run.env.iter().cloned());
-                    let found = self.exec(
-                        &["config", "--get", "core.sshCommand"],
-                        &lookup,
-                        None,
-                        limit,
-                    )?;
+                    let args = ["config", "--get", "core.sshCommand"];
+                    let found = self.exec(&args, &lookup, None, limit)?;
                     let configured = match found.code {
                         0 => String::from_utf8(found.stdout)
                             .context("core.sshCommand is not UTF-8")?,
@@ -163,19 +147,31 @@ impl Git {
     pub fn ok_bytes(&self, args: &[&str], run: Run) -> anyhow::Result<Vec<u8>> {
         let out = self.out(args, run)?;
         if out.code != 0 {
-            let stderr = out.stderr.trim_end();
-            if stderr.is_empty() {
-                bail!("{} exited with code {}", command(args), out.code);
-            }
-            bail!("{}: {stderr}", command(args));
+            bail!(failure(&self.name(args), &out));
         }
         Ok(out.stdout)
     }
 
-    /// Runs git with `args` and returns its standard output untrimmed, an error with its stderr on a nonzero exit, or with its exit code when stderr is empty
+    /// Runs git with `args` and returns its standard output untrimmed, an error like that of [`Git::ok_bytes`]
     pub fn ok(&self, args: &[&str]) -> anyhow::Result<String> {
         String::from_utf8(self.ok_bytes(args, Run::default())?)
-            .with_context(|| format!("{} printed output that is not UTF-8", command(args)))
+            .with_context(|| format!("{} printed output that is not UTF-8", self.name(args)))
+    }
+
+    fn exec(
+        &self,
+        args: &[&str],
+        env: &[(String, String)],
+        input: Option<Vec<u8>>,
+        limit: Option<Limit>,
+    ) -> anyhow::Result<Out> {
+        let command = self.build(args, env, input.is_some());
+        process::run(command, &self.name(args), input, limit)
+    }
+
+    // the call as a user would type it, for messages
+    fn name(&self, args: &[&str]) -> String {
+        format!("{} {}", self.program, args.join(" "))
     }
 
     // the process of one call, with `env` set after the removals and in a group of its own
@@ -192,91 +188,6 @@ impl Git {
             .stderr(Stdio::piped())
             .process_group(0);
         cmd
-    }
-
-    // one process with its pipes drained while its input is written
-    fn exec(
-        &self,
-        args: &[&str],
-        env: &[(String, String)],
-        input: Option<Vec<u8>>,
-        limit: Option<Limit>,
-    ) -> anyhow::Result<Out> {
-        let mut child = self
-            .build(args, env, input.is_some())
-            .spawn()
-            .with_context(|| format!("Cannot start {}", command(args)))?;
-
-        let (tx, rx) = mpsc::channel();
-        let mut pending = 2;
-        let mut threads = Vec::new();
-        if let Some(input) = input {
-            let stdin = child.stdin.take().expect("stdin is piped");
-            let tx = tx.clone();
-            pending += 1;
-            // a send fails only once the call has given up on the result
-            threads.push(thread::spawn(move || {
-                let _ = tx.send(Piece::Stdin(feed(stdin, &input)));
-            }));
-        }
-        let stdout = child.stdout.take().expect("stdout is piped");
-        let stderr = child.stderr.take().expect("stderr is piped");
-        let tx_out = tx.clone();
-        threads.push(thread::spawn(move || {
-            let _ = tx_out.send(Piece::Stdout(drain(stdout)));
-        }));
-        threads.push(thread::spawn(move || {
-            let _ = tx.send(Piece::Stderr(drain(stderr)));
-        }));
-
-        let (stdout, stderr) = match collect(&rx, pending, limit, args) {
-            Ok(both) => both,
-            Err(stop) => {
-                stop_group(&mut child, args)?;
-                return match stop {
-                    Stop::Timeout(limit) => Ok(limit.out()),
-                    Stop::Failed(err) => Err(err),
-                };
-            }
-        };
-        // each has reported and is ending, and a caller that holds signals back needs them gone, see `lock::Deferred`
-        for thread in threads {
-            thread
-                .join()
-                .map_err(|_| anyhow!("A thread around {} panicked", command(args)))?;
-        }
-        let status = match limit {
-            None => child
-                .wait()
-                .with_context(|| format!("Cannot wait for {}", command(args)))?,
-            Some(limit) => match wait_until(&mut child, limit, args)? {
-                Some(status) => status,
-                None => {
-                    stop_group(&mut child, args)?;
-                    return Ok(limit.out());
-                }
-            },
-        };
-        let mut stderr = String::from_utf8_lossy(&stderr).into_owned();
-        let code = match status.code() {
-            Some(code) => code,
-            None => {
-                if !stderr.is_empty() && !stderr.ends_with('\n') {
-                    stderr.push('\n');
-                }
-                // no command here, as in the timeout message, since an error built from it names the command
-                match status.signal() {
-                    Some(signal) => stderr.push_str(&format!("killed by signal {signal}")),
-                    None => stderr.push_str("ended without an exit code"),
-                }
-                -1
-            }
-        };
-        Ok(Out {
-            code,
-            stdout,
-            stderr,
-        })
     }
 }
 
@@ -297,158 +208,6 @@ fn inherited_ssh(
     Ok(Some(value).filter(|value| !value.is_empty()))
 }
 
-// when a call has to end, and how long it was given
-#[derive(Debug, Clone, Copy)]
-struct Limit {
-    at: Instant,
-    length: Duration,
-}
-
-impl Limit {
-    // a limit past what an instant can hold is no limit
-    fn new(length: Duration) -> Option<Limit> {
-        Instant::now()
-            .checked_add(length)
-            .map(|at| Limit { at, length })
-    }
-
-    fn left(&self) -> Duration {
-        self.at.saturating_duration_since(Instant::now())
-    }
-
-    fn out(&self) -> Out {
-        Out {
-            code: -1,
-            stdout: Vec::new(),
-            stderr: format!("timed out after {} s", self.length.as_secs_f64()),
-        }
-    }
-}
-
-// what one of the threads around a call reports
-enum Piece {
-    Stdin(io::Result<()>),
-    Stdout(io::Result<Vec<u8>>),
-    Stderr(io::Result<Vec<u8>>),
-}
-
-// why a call ends before git is reaped
-enum Stop {
-    Timeout(Limit),
-    Failed(anyhow::Error),
-}
-
-// standard output and standard error once both pipes are closed and the input is written
-fn collect(
-    rx: &Receiver<Piece>,
-    mut pending: usize,
-    limit: Option<Limit>,
-    args: &[&str],
-) -> Result<(Vec<u8>, Vec<u8>), Stop> {
-    let lost = || {
-        Stop::Failed(anyhow!(
-            "A pipe of {} closed without a result",
-            command(args)
-        ))
-    };
-    let (mut stdout, mut stderr) = (None, None);
-    while pending > 0 {
-        let piece = match limit {
-            None => rx.recv().map_err(|_| lost())?,
-            Some(limit) => match rx.recv_timeout(limit.left()) {
-                Ok(piece) => piece,
-                Err(RecvTimeoutError::Timeout) => return Err(Stop::Timeout(limit)),
-                Err(RecvTimeoutError::Disconnected) => return Err(lost()),
-            },
-        };
-        pending -= 1;
-        let failed = |err: io::Error, what: &str| {
-            Stop::Failed(anyhow!(err).context(format!("Cannot {what} {}", command(args))))
-        };
-        match piece {
-            Piece::Stdin(done) => done.map_err(|err| failed(err, "write to"))?,
-            Piece::Stdout(bytes) => stdout = Some(bytes.map_err(|err| failed(err, "read from"))?),
-            Piece::Stderr(bytes) => stderr = Some(bytes.map_err(|err| failed(err, "read from"))?),
-        }
-    }
-    Ok((
-        stdout.expect("stdout reported"),
-        stderr.expect("stderr reported"),
-    ))
-}
-
-// the exit status once git exits, `None` when the limit passes first, polled because git has to stay unreaped until then
-fn wait_until(
-    child: &mut Child,
-    limit: Limit,
-    args: &[&str],
-) -> anyhow::Result<Option<ExitStatus>> {
-    let mut pause = Duration::from_millis(1);
-    loop {
-        if let Some(status) = child
-            .try_wait()
-            .with_context(|| format!("Cannot wait for {}", command(args)))?
-        {
-            return Ok(Some(status));
-        }
-        let left = limit.left();
-        if left.is_zero() {
-            return Ok(None);
-        }
-        thread::sleep(pause.min(left));
-        pause = (pause * 2).min(POLL);
-    }
-}
-
-// kills every process of the call's group and reaps git on every path where git can be killed
-fn stop_group(child: &mut Child, args: &[&str]) -> anyhow::Result<()> {
-    if let Err(err) = signal_group(child) {
-        // git may still run, so the error returns once git is killed and reaped, or with git unreaped when the kill or the wait fails
-        child
-            .kill()
-            .with_context(|| format!("Cannot kill {} after {err:#}", command(args)))?;
-        child
-            .wait()
-            .with_context(|| format!("Cannot wait for {} after {err:#}", command(args)))?;
-        return Err(err).with_context(|| format!("Cannot stop {}", command(args)));
-    }
-    reap(child, args)
-}
-
-// sends SIGKILL to the group git leads
-fn signal_group(child: &mut Child) -> anyhow::Result<()> {
-    // git is not reaped yet, which keeps its id naming the group and no other process
-    let pid = i32::try_from(child.id()).context("Process id out of range")?;
-    match killpg(Pid::from_raw(pid), Signal::SIGKILL) {
-        // every member has exited already
-        Ok(()) | Err(Errno::ESRCH) => Ok(()),
-        // darwin answers EPERM for a group whose only member left is git, exited and unreaped
-        Err(Errno::EPERM) if child.try_wait()?.is_some() => Ok(()),
-        Err(err) => Err(err.into()),
-    }
-}
-
-fn reap(child: &mut Child, args: &[&str]) -> anyhow::Result<()> {
-    child
-        .wait()
-        .with_context(|| format!("Cannot wait for {}", command(args)))?;
-    Ok(())
-}
-
-fn feed(mut stdin: ChildStdin, input: &[u8]) -> io::Result<()> {
-    match stdin.write_all(input) {
-        // git may exit before it reads everything, and its exit code says why
-        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-        done => done,
-    }
-}
-
-fn drain(mut pipe: impl Read) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    pipe.read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
-
 /// One `git cat-file --batch` that reads objects on request for as long as it lives
 ///
 /// A read has no time limit, unlike a call of [`Git::out`]. Dropping it closes both pipes, which ends git, and reaps
@@ -460,15 +219,16 @@ pub struct Objects {
     errors: Option<thread::JoinHandle<io::Result<Vec<u8>>>>,
 }
 
-const BATCH: [&str; 2] = ["cat-file", "--batch"];
+/// The call behind [`Objects`], for messages
+const BATCH: &str = "git cat-file --batch";
 
 impl Git {
     /// Starts a reader of objects, see [`Objects`]
     pub fn objects(&self) -> anyhow::Result<Objects> {
         let mut child = self
-            .build(&BATCH, &self.env, true)
+            .build(&["cat-file", "--batch"], &self.env, true)
             .spawn()
-            .with_context(|| format!("Cannot start {}", command(&BATCH)))?;
+            .with_context(|| format!("Cannot start {BATCH}"))?;
         let input = child.stdin.take().expect("stdin is piped");
         let output = BufReader::new(child.stdout.take().expect("stdout is piped"));
         let stderr = child.stderr.take().expect("stderr is piped");
@@ -488,10 +248,10 @@ impl Objects {
     pub fn read(&mut self, name: &str) -> anyhow::Result<Option<(String, Vec<u8>)>> {
         // a name ends at the first newline, and git would read the rest as the next request
         if name.contains('\n') {
-            bail!("{} cannot read the name {name:?}", command(&BATCH));
+            bail!("{BATCH} cannot read the name {name:?}");
         }
         let (Some(input), Some(output)) = (self.input.as_mut(), self.output.as_mut()) else {
-            bail!("{} has ended", command(&BATCH));
+            bail!("{BATCH} has ended");
         };
         let mut header = Vec::new();
         let answered = writeln!(input, "{name}")
@@ -511,10 +271,7 @@ impl Objects {
             _ => None,
         };
         let Some((kind, size)) = size else {
-            bail!(
-                "Unexpected header {header:?} from {} for {name}",
-                command(&BATCH)
-            );
+            bail!("Unexpected header {header:?} from {BATCH} for {name}");
         };
         // the object and the newline after it
         let mut bytes = vec![0; size + 1];
@@ -523,8 +280,7 @@ impl Objects {
         }
         ensure!(
             bytes.pop() == Some(b'\n'),
-            "{} printed no newline after {name}",
-            command(&BATCH)
+            "{BATCH} printed no newline after {name}"
         );
         Ok(Some((kind, bytes)))
     }
@@ -539,9 +295,9 @@ impl Objects {
             _ => String::new(),
         };
         match (status, stderr.is_empty()) {
-            (Err(err), _) => anyhow!(err).context(format!("Cannot wait for {}", command(&BATCH))),
-            (Ok(_), false) => anyhow!("{}: {stderr}", command(&BATCH)),
-            (Ok(status), true) => anyhow!("{} ended with {status}", command(&BATCH)),
+            (Err(err), _) => anyhow!(err).context(format!("Cannot wait for {BATCH}")),
+            (Ok(_), false) => anyhow!("{BATCH}: {stderr}"),
+            (Ok(status), true) => anyhow!("{BATCH} ended with {status}"),
         }
     }
 }
@@ -559,14 +315,50 @@ impl Drop for Objects {
     }
 }
 
-// the call as a user would type it, for messages
-fn command(args: &[&str]) -> String {
-    let mut line = String::from("git");
-    for arg in args {
-        line.push(' ');
-        line.push_str(arg);
+/// The object `name` stands for, `None` when there is none
+pub fn rev(git: &Git, name: &str) -> anyhow::Result<Option<String>> {
+    answer(git, &["rev-parse", "-q", "--verify", name])
+}
+
+/// Whether `tip` is the commit `sha` or a later one
+pub fn contains(git: &Git, tip: &str, sha: &str) -> anyhow::Result<bool> {
+    let args = ["merge-base", "--is-ancestor", sha, tip];
+    Ok(answer(git, &args)?.is_some())
+}
+
+/// The line a call prints, `None` when it exits with 1, by which these calls say no
+pub(crate) fn answer(git: &Git, args: &[&str]) -> anyhow::Result<Option<String>> {
+    let out = git.out(args, Run::default())?;
+    match out.code {
+        0 => Ok(Some(line(String::from_utf8(out.stdout)?))),
+        1 => Ok(None),
+        _ => bail!(failure(&format!("git {}", args[0]), &out)),
     }
-    line
+}
+
+/// `out`, a failed call of `command`, as one message
+pub fn failure(command: &str, out: &Out) -> String {
+    match out.stderr.trim_end() {
+        "" => format!("{command}: exited with code {}", out.code),
+        stderr => format!("{command}: {stderr}"),
+    }
+}
+
+/// One line of output without its newline
+pub fn line(mut out: String) -> String {
+    out.truncate(out.trim_end_matches('\n').len());
+    out
+}
+
+/// The records of output that ends each one with a NUL
+pub fn records(out: &[u8]) -> anyhow::Result<Vec<&str>> {
+    out.split(|&b| b == 0)
+        .filter(|record| !record.is_empty())
+        .map(|record| {
+            std::str::from_utf8(record)
+                .with_context(|| format!("{} is not UTF-8", String::from_utf8_lossy(record)))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -766,7 +558,7 @@ mod tests {
     fn failure_without_stderr_names_the_code() {
         let (_dir, git) = isolated();
         let args = ["-c", "alias.fail=!exit 3", "fail"];
-        let expected = "git -c alias.fail=!exit 3 fail exited with code 3";
+        let expected = "git -c alias.fail=!exit 3 fail: exited with code 3";
         let err = git.ok_bytes(&args, Run::default()).unwrap_err();
         assert_eq!(format!("{err:#}"), expected);
         assert_eq!(format!("{:#}", git.ok(&args).unwrap_err()), expected);

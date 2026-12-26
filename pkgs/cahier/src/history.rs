@@ -9,8 +9,7 @@ use anyhow::{Context, bail, ensure};
 use crate::config::Config;
 use crate::entry::Checker;
 use crate::entry::frontmatter::{self, Value};
-use crate::git::{Git, Objects, Run};
-use crate::head::{failure, records};
+use crate::git::{Git, Objects, Run, failure, records};
 use crate::message::{covers, lint_message, parse_message};
 use crate::problem::{Level, Problem};
 use crate::snapshot::{INDEX, wanted};
@@ -206,7 +205,7 @@ impl Walk<'_> {
         }
         let trailer = &cfg.commits.trailer;
         let models = self.added_models(changes)?;
-        let trailered = parse_message(&lint.fixed)
+        let trailered = parse_message(message)
             .trailers
             .iter()
             .any(|(key, _)| key == trailer);

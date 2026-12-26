@@ -7,7 +7,9 @@ use std::path::Path;
 use anyhow::Context;
 use serde::Deserialize;
 
-use super::state::{BlockReason, Blocked};
+use super::Stop;
+use super::state::BlockReason;
+use crate::cli::quote;
 use crate::git::{Git, Run};
 
 /// The rules, at the root of the wiki
@@ -32,19 +34,23 @@ struct Finding {
     commit: String,
 }
 
-/// What keeps the commits of `from..to` from being pushed, a finding or a scan that did not finish
+/// Stops when the commits of `from..to` hold a secret, or when the scan did not finish
 ///
 /// Nothing else that gitleaks prints is passed on. It runs under the limit of `git`.
-pub fn scan(git: &Git, root: &Path, from: &str, to: &str) -> anyhow::Result<Option<Blocked>> {
-    let block = |detail: String, paths: Vec<String>| {
-        Ok(Some(Blocked::now(BlockReason::Secrets, detail, paths)))
-    };
+pub fn scan(git: &Git, root: &Path, from: &str, to: &str) -> anyhow::Result<()> {
+    let block = |detail, paths| Err(Stop::blocked(BlockReason::Secrets, detail, paths));
     if !root.join(CONFIG).is_file() {
         let detail = format!("{CONFIG} is missing, and nothing is pushed without a scan");
         return block(detail, Vec::new());
     }
     let exit = FOUND.to_string();
     let log_opts = format!("--log-opts={LOG_OPTS} {from}..{to}");
+    // gitleaks allows what a .gitleaksignore in its source or its working directory lists, and nobody commits that
+    // file, so it reads the git directory, which has none
+    let dir = std::path::absolute(git.common_dir()?)?;
+    let dir = dir
+        .to_str()
+        .with_context(|| format!("{} is not UTF-8", dir.display()))?;
     let args = [
         &["git", "--no-banner", "--redact", "--config", CONFIG][..],
         // a comment in an entry allows nothing, the rules do
@@ -56,7 +62,7 @@ pub fn scan(git: &Git, root: &Path, from: &str, to: &str) -> anyhow::Result<Opti
             "--ignore-gitleaks-allow",
         ],
         &["--report-format", "json", "--report-path", "-"],
-        &[&log_opts, "."],
+        &["--gitleaks-ignore-path", dir, &log_opts, dir],
     ];
     let runner = git.clone().program("gitleaks");
     let out = match runner.out(&args.concat(), Run::default()) {
@@ -73,7 +79,7 @@ pub fn scan(git: &Git, root: &Path, from: &str, to: &str) -> anyhow::Result<Opti
     };
     // gitleaks exits with 0 when the git it runs fails, and then only its log tells
     if out.code == 0 && out.stderr.is_empty() {
-        return Ok(None);
+        return Ok(());
     }
     let findings: Vec<Finding> = match out.code {
         // the error of a parser can quote its input
@@ -86,7 +92,8 @@ pub fn scan(git: &Git, root: &Path, from: &str, to: &str) -> anyhow::Result<Opti
                 code => format!("exit code {code}"),
             };
             let detail = format!(
-                "The scan for secrets did not finish ({why}), run gitleaks git --redact --ignore-gitleaks-allow --config {CONFIG} '{log_opts}' to see why"
+                "The scan for secrets did not finish ({why}), run gitleaks git --redact --ignore-gitleaks-allow --gitleaks-ignore-path {dir} --config {CONFIG} '{log_opts}' {dir} to see why",
+                dir = quote(dir)
             );
             return block(detail, Vec::new());
         }

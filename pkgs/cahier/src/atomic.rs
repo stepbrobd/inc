@@ -100,6 +100,14 @@ pub fn after(err: anyhow::Error, done: &[String]) -> anyhow::Error {
     }
 }
 
+/// Whether `path` is named like the temporary file of a [`write()`], which its process renames or removes soon
+pub fn temporary(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.strip_prefix('.')
+        .and_then(|name| name.strip_suffix(".tmp")?.rsplit_once('.'))
+        .is_some_and(|(_, pid)| pid.parse::<u32>().is_ok())
+}
+
 // a new file next to `path` under the first free temporary name, readable by its owner alone when `mode` replaces
 // its bits later and with the bits of any new file otherwise
 fn create(path: &Path, mode: Option<u32>) -> anyhow::Result<(PathBuf, File)> {

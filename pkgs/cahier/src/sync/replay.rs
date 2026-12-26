@@ -11,10 +11,10 @@ use anyhow::{Context, bail, ensure};
 
 use super::resolve::{conflict_dir, dump_conflict, merge_entry, store};
 use super::state::{BlockReason, Blocked, Tips};
-use super::{Sync, short};
+use super::{Stop, Sync, short};
 use crate::cli::quote;
-use crate::git::{Git, Run};
-use crate::head::{Changes, Scratch, change, failure, line, records, rev};
+use crate::git::{Git, Run, failure, line, records, rev};
+use crate::head::{Changes, Scratch, change};
 
 /// What merges rely on, over anything the user configured for their own
 const CONFIG: [&str; 6] = [
@@ -376,14 +376,14 @@ fn contents(git: &Git, versions: &Versions) -> anyhow::Result<[Option<Vec<u8>>; 
 impl Sync<'_> {
     /// Replays what `ours` has over `onto`, and over `left` when that is given
     ///
-    /// Returns the new tip and the number of commits left out, or the stop.
+    /// Returns the new tip and the number of commits left out.
     pub(super) fn replay(
         &self,
         ours: &str,
         onto: &str,
         left: Option<&str>,
         takes: &[Take],
-    ) -> anyhow::Result<Result<(String, usize), Blocked>> {
+    ) -> anyhow::Result<(String, usize)> {
         let mut args = vec!["rev-list", "--reverse", ours, "--not", onto];
         args.extend(left);
         let commits = self.git.ok(&args)?;
@@ -395,7 +395,7 @@ impl Sync<'_> {
             None => format!("git rebase --no-autostash {remote}"),
         };
         let (reason, detail, paths) = match replay(self.git, &commits, onto, takes)? {
-            Replay::Done { tip, applied } => return Ok(Ok((tip, applied))),
+            Replay::Done { tip, applied } => return Ok((tip, applied)),
             Replay::Conflict(conflict) => {
                 let detail = self.report(&conflict, onto, left.is_some(), takes)?;
                 let paths = conflict.paths.into_keys().collect();
@@ -404,7 +404,7 @@ impl Sync<'_> {
                     commit: conflict.commit,
                     onto: onto.to_owned(),
                 });
-                return Ok(Err(stop));
+                return Err(stop.into());
             }
             // without the tips, so that the next run sees a change on the remote's side
             Replay::NotAFile { commit, path } => {
@@ -426,7 +426,7 @@ impl Sync<'_> {
                 (BlockReason::MergeCommit, detail, Vec::new())
             }
         };
-        Ok(Err(Blocked::now(reason, detail, paths)))
+        Err(Stop::blocked(reason, detail, paths))
     }
 
     // a commit as messages name it

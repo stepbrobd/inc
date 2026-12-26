@@ -14,15 +14,14 @@ use anyhow::{Context, ensure};
 use serde::Serialize;
 
 use crate::atomic;
-use crate::cli::quote;
+use crate::cli::{cahier, quote};
 use crate::config::{Commits, Config};
 use crate::entry::{self, trim};
 use crate::exit::Exit;
 use crate::fmt::format_markdown;
-use crate::git::{BATCH_LIMIT, Git, Run};
+use crate::git::{BATCH_LIMIT, Git, Run, failure, line, records, rev};
 use crate::head::{
-    Changes, Guard, Moved, Scratch, Staged, branch, change, entries, failure, hold, line, mark,
-    records, rev, staged, unfinished,
+    Changes, Guard, Moved, Scratch, Staged, branch, change, entries, hold, staged, unfinished,
 };
 use crate::history::{person, scope_errors};
 use crate::lock::RepoLock;
@@ -61,7 +60,6 @@ pub struct CommitOptions {
 
 /// What [`run`] did or found
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct CommitResult {
     pub ok: bool,
     pub dry_run: bool,
@@ -73,6 +71,7 @@ pub struct CommitResult {
     pub message: Option<String>,
     /// The paths that differ between HEAD and the commit
     pub files: Vec<String>,
+    /// The entries that were formatted on disk, or would be after a dry run
     pub reformatted: Vec<String>,
     /// What was repaired in the message, the harness and the model
     pub fixed: Vec<String>,
@@ -91,18 +90,9 @@ pub struct CommitResult {
 /// which `strict` turns into errors. One warning stays a warning then: an entry the formatter refuses is committed as
 /// written, and its author cannot always change that.
 ///
-/// The candidate is built and signed without a lock. A [`Guard`] is then held from the check that HEAD and the index
-/// entries of the committed paths are what it was built on until the formatted text is copied back, to files that
-/// still hold what was read. When one of them moved, the candidate is built again from the files as they are then,
-/// `REBUILDS` times at most, the last time with the repository locked, so that only plain git can get ahead of it once
-/// more. A session that points HEAD at another branch at the same commit in between gets the
-/// commit on that branch, with a warning.
-///
-/// SIGINT, SIGTERM, SIGHUP and SIGQUIT take effect once the guard is gone. SIGKILL can leave git's `index.lock`, to be
-/// removed by hand, with the work staged or committed.
-///
-/// A file marked skip-worktree or assume-unchanged is left out of a named directory with a warning and refused when
-/// it is named itself, and a sparse checkout is refused, since git hides their changes.
+/// The candidate is built and signed without a lock and published under a [`Guard`], when HEAD and the index entries of
+/// the committed paths are still what it was built on. Otherwise it is built again from the files as they are then,
+/// the last time with the repository locked, so that only plain git can get ahead of it once more.
 ///
 /// The code is [`Exit::Usage`] for bad arguments, [`Exit::Contention`] when the branch kept moving or the lock or
 /// the index stayed busy, and [`Exit::Failed`] for any other error. An `Err` means that git or the file system failed
@@ -129,107 +119,25 @@ fn commit(
     opts: &CommitOptions,
     result: &mut CommitResult,
 ) -> anyhow::Result<Exit> {
-    if opts.paths.is_empty() {
-        result.errors.push("name at least one path".to_owned());
-        return Ok(Exit::Usage);
-    }
-    let given = |value: &Option<String>| value.clone().filter(|value| !value.is_empty());
-    let agent = match (opts.manual, given(&opts.harness), given(&opts.model)) {
-        (true, _, _) => None,
-        (false, Some(harness), Some(model)) => Some((harness, model)),
-        (false, _, _) => {
-            result.errors.push(
-                "pass --harness and --model for an agent's commit, or --manual for a person's own"
-                    .to_owned(),
-            );
+    let message = match message(cfg, opts, result) {
+        Ok(message) => message,
+        Err(usage) => {
+            result.errors.push(usage);
             return Ok(Exit::Usage);
         }
     };
-    if opts.message.contains(['\r', '\n']) {
-        result
-            .errors
-            .push("the message is the subject alone, a commit has no body".to_owned());
-        return Ok(Exit::Failed);
-    }
-    let mut text = trim(&opts.message).to_owned();
-    let mut model = None;
-    if let Some((harness, named)) = agent {
-        let Some(name) = harness_name(&harness, &cfg.commits) else {
-            result.errors.push(format!(
-                "unknown harness {harness}, use one of {}",
-                cfg.commits.harnesses.join(", ")
-            ));
-            return Ok(Exit::Failed);
-        };
-        let Some(id) = model_id(&named, cfg) else {
-            result.errors.push(format!(
-                "model must be a bare lowercase identifier: {named}"
-            ));
-            return Ok(Exit::Failed);
-        };
-        if name != harness {
-            result.fixed.push(format!("harness {harness} reads {name}"));
-        }
-        if id != named {
-            result.fixed.push(format!("model {named} reads {id}"));
-        }
-        text.push_str(&format!("\n\n{}: {name} ({id})", cfg.commits.trailer));
-        model = Some(id);
-    }
-    text.push('\n');
-    let lint = lint_message(&text, cfg);
-    for problem in lint.problems {
-        if problem.fixable {
-            result.fixed.push(problem.msg);
-        } else if problem.level == Level::Error {
-            result.errors.push(problem.msg);
-        } else {
-            result.warnings.push(problem.msg);
-        }
-    }
-    result.message = Some(lint.fixed.clone());
-
     let git = &git.clone().limit(BATCH_LIMIT);
-    let prefix = git.ok(&["rev-parse", "--show-prefix"])?;
-    ensure!(
-        prefix.trim_end().is_empty(),
-        "{} is not the top of its git worktree",
-        root.display()
-    );
-    check_identity(git, &cfg.commits, &mut result.errors)?;
-    let Some(branch) = branch(git)? else {
-        result
-            .errors
-            .push("HEAD is detached. If you did not detach it, another session may be in the middle of a rebase, so leave it alone and commit once a branch is checked out".to_owned());
+    let branch = preflight(git, root, cfg, &mut result.errors)?;
+    let Some(branch) = branch.filter(|_| result.errors.is_empty()) else {
         return Ok(Exit::Failed);
     };
-    let sparse = [
-        "config",
-        "--type=bool",
-        "--default=false",
-        "--get",
-        "core.sparseCheckout",
-    ];
-    if git.ok(&sparse)?.trim_end() == "true" {
-        result.errors.push(
-            "this is a sparse checkout, whose hidden files read as deleted, run git sparse-checkout disable first"
-                .to_owned(),
-        );
-    }
-    result.errors.extend(unfinished(git, &staged(git)?)?);
-    if !result.errors.is_empty() {
-        return Ok(Exit::Failed);
-    }
-
     let plan = Plan {
         git,
         root,
         cfg,
         opts,
         branch,
-        message: lint.fixed,
-        scopes: lint.scopes,
-        model,
+        message,
     };
     let before = std::mem::take(&mut result.warnings);
     for build in 0..=REBUILDS {
@@ -266,7 +174,6 @@ fn commit(
         };
         plan.review(&mut candidate)?;
         result.files = candidate.files.clone();
-        result.reformatted = candidate.reformatted.keys().cloned().collect();
         result.warnings = before.clone();
         result.warnings.append(&mut candidate.warnings);
         result.errors = std::mem::take(&mut candidate.errors);
@@ -279,6 +186,7 @@ fn commit(
             return Ok(Exit::Failed);
         }
         if opts.dry_run {
+            result.reformatted = candidate.reformatted.into_keys().collect();
             return Ok(Exit::Ok);
         }
         match plan.publish(&candidate, held, result)? {
@@ -293,6 +201,88 @@ fn commit(
     Ok(Exit::Contention)
 }
 
+struct Message {
+    /// The subject with its fixes applied and the trailer
+    text: String,
+    scopes: Option<Vec<String>>,
+    /// The bare id of the model in the trailer
+    model: Option<String>,
+}
+
+// the message that `opts` make, with its problems in `result`, or a usage error
+fn message(
+    cfg: &Config,
+    opts: &CommitOptions,
+    result: &mut CommitResult,
+) -> Result<Message, String> {
+    if opts.message.contains(['\r', '\n']) {
+        return Err("the message is the subject alone, a commit has no body".to_owned());
+    }
+    let lint = lint_message(trim(&opts.message), cfg);
+    let mut text = format!("{}\n", lint.subject);
+    let mut model = None;
+    if !opts.manual {
+        let given = |value: &Option<String>| value.clone().filter(|value| !value.is_empty());
+        let (Some(harness), Some(named)) = (given(&opts.harness), given(&opts.model)) else {
+            return Err(
+                "pass --harness and --model for an agent's commit, or --manual for a person's own"
+                    .to_owned(),
+            );
+        };
+        let name = harness_name(&harness, &cfg.commits).ok_or_else(|| {
+            let known = cfg.commits.harnesses.join(", ");
+            format!("unknown harness {harness}, use one of {known}")
+        })?;
+        let id = model_id(&named, cfg)
+            .ok_or_else(|| format!("model must be a bare lowercase identifier: {named}"))?;
+        if name != harness {
+            result.fixed.push(format!("harness {harness} reads {name}"));
+        }
+        if id != named {
+            result.fixed.push(format!("model {named} reads {id}"));
+        }
+        text.push_str(&format!("\n{}: {name} ({id})\n", cfg.commits.trailer));
+        model = Some(id);
+    }
+    for problem in lint.problems {
+        if problem.fixable {
+            result.fixed.push(problem.msg);
+        } else if problem.level == Level::Error {
+            result.errors.push(problem.msg);
+        } else {
+            result.warnings.push(problem.msg);
+        }
+    }
+    result.message = Some(text.clone());
+    Ok(Message {
+        text,
+        scopes: lint.scopes,
+        model,
+    })
+}
+
+// the checked out branch, with whatever keeps a commit from being made on it in `errors`
+fn preflight(
+    git: &Git,
+    root: &Path,
+    cfg: &Config,
+    errors: &mut Vec<String>,
+) -> anyhow::Result<Option<String>> {
+    let prefix = git.ok(&["rev-parse", "--show-prefix"])?;
+    ensure!(
+        prefix.trim_end().is_empty(),
+        "{} is not the top of its git worktree",
+        root.display()
+    );
+    check_identity(git, &cfg.commits, errors)?;
+    let branch = branch(git)?;
+    if branch.is_none() {
+        errors.push("HEAD is detached. If you did not detach it, another session may be in the middle of a rebase, so leave it alone and commit once a branch is checked out".to_owned());
+    }
+    errors.extend(unfinished(git, &staged(git)?)?);
+    Ok(branch)
+}
+
 // what stays the same over the rebuilds of one commit
 struct Plan<'a> {
     git: &'a Git,
@@ -301,9 +291,7 @@ struct Plan<'a> {
     opts: &'a CommitOptions,
     /// Full name of the checked out branch
     branch: String,
-    message: String,
-    scopes: Option<Vec<String>>,
-    model: Option<String>,
+    message: Message,
 }
 
 // one tree built on one HEAD, with what was found on the way
@@ -371,13 +359,6 @@ impl Plan<'_> {
             line(scratch.git.ok(&["write-tree"])?)
         };
         out.files = changed(self.git, &out.head, &out.tree)?;
-        // a file named in place of a directory drops what was below it, hidden files included
-        for path in &out.files {
-            if let Some(mark) = mark(&out.staged, path) {
-                out.errors
-                    .push(format!("{path} is marked {mark} in the index"));
-            }
-        }
         Ok(Ok(out))
     }
 
@@ -422,12 +403,6 @@ impl Plan<'_> {
                 }
                 continue;
             }
-            if !dir && let Some(mark) = mark(&out.staged, &path) {
-                out.errors.push(format!(
-                    "{path} is marked {mark} in the index, remove the mark before committing it"
-                ));
-                continue;
-            }
             let listed = differing(index, &path, dir)?;
             if listed.is_empty() {
                 if dir {
@@ -444,15 +419,12 @@ impl Plan<'_> {
                     )));
                 }
             }
-            for file in listed {
+            for file in listed.into_iter().filter(|file| !atomic::temporary(file)) {
                 if file == INDEX && !removed {
                     out.warnings.push(generated.clone());
                 } else if file.ends_with('/') {
                     out.warnings
                         .push(format!("{file} is a repository of its own, left out"));
-                } else if let Some(mark) = mark(&out.staged, &file) {
-                    out.warnings
-                        .push(format!("{file} is marked {mark} in the index, left out"));
                 } else {
                     named.insert(file);
                 }
@@ -473,7 +445,8 @@ impl Plan<'_> {
         let cannot = || format!("Cannot read {}", abs.display());
         let meta = match fs::symlink_metadata(&abs) {
             Ok(meta) => meta,
-            Err(err) if missing(&err) && old.is_some() => return Ok(None),
+            // gone since it was listed, or for the commit to remove
+            Err(err) if missing(&err) => return Ok(None),
             Err(err) => return Err(err).with_context(cannot),
         };
         if meta.is_dir() {
@@ -493,36 +466,34 @@ impl Plan<'_> {
         } else {
             FILE
         };
-        let entry = |oid: String| Ok(Some((mode.to_owned(), oid)));
+        let formatted = self.format(path, &raw, out);
+        let bytes = formatted.as_ref().map_or(&raw[..], String::as_bytes);
         // with the filters git applies to a file at this path
-        let oid = self.store(&raw, &format!("--path={path}"))?;
-        if !wanted(path, self.cfg) {
-            return entry(oid);
+        let oid = self.store(bytes, &format!("--path={path}"))?;
+        if let Some(text) = formatted {
+            out.reformatted.insert(path.to_owned(), (raw, text));
         }
-        let stored = self
-            .git
-            .ok_bytes(&["cat-file", "blob", &oid], Run::default())?;
+        Ok(Some((mode.to_owned(), oid)))
+    }
+
+    // the formatted text of the entry at `path`, `None` when `raw` is no entry or stays as it is
+    fn format(&self, path: &str, raw: &[u8], out: &mut Candidate) -> Option<String> {
         // the check of the tree reports an entry that is not UTF-8 or has CRLF line endings
-        let text = match String::from_utf8(stored) {
-            Ok(text) if !text.contains("\r\n") => text,
-            _ => return entry(oid),
-        };
-        let new = match format_markdown(&text) {
-            Ok(new) => new,
+        let text = std::str::from_utf8(raw)
+            .ok()
+            .filter(|text| wanted(path, self.cfg) && !text.contains("\r\n"))?;
+        match format_markdown(text) {
+            Ok(new) => {
+                if let Some(why) = new.refused {
+                    out.refused.push(format!("{path}: left as written, {why}"));
+                }
+                (new.text != text).then_some(new.text)
+            }
             Err(err) => {
                 out.errors.push(format!("{path}: {err:#}"));
-                return entry(oid);
+                None
             }
-        };
-        if let Some(why) = new.refused {
-            out.refused.push(format!("{path}: left as written, {why}"));
         }
-        if new.text == text {
-            return entry(oid);
-        }
-        let oid = self.store(new.text.as_bytes(), "--no-filters")?;
-        out.reformatted.insert(path.to_owned(), (raw, new.text));
-        entry(oid)
     }
 
     fn store(&self, bytes: &[u8], filters: &str) -> anyhow::Result<String> {
@@ -537,10 +508,19 @@ impl Plan<'_> {
     // checks the candidate's scopes, its whole tree and the entries it changes
     fn review(&self, out: &mut Candidate) -> anyhow::Result<()> {
         if out.files.is_empty() {
-            out.errors
-                .push("nothing to commit, the named paths match HEAD".to_owned());
+            let undone: Vec<String> = out.reformatted.keys().map(|path| quote(path)).collect();
+            out.errors.push(if undone.is_empty() {
+                "nothing to commit, the named paths match HEAD".to_owned()
+            } else {
+                format!(
+                    "nothing to commit, the formatter takes the changes back, run {} fmt {}",
+                    cahier(),
+                    undone.join(" ")
+                )
+            });
+            return Ok(());
         }
-        if let Some(scopes) = &self.scopes {
+        if let Some(scopes) = &self.message.scopes {
             out.errors.extend(scope_errors(scopes, &out.files));
         }
         let snapshot = Snapshot::from_tree(self.git, &out.tree, self.cfg)?;
@@ -625,7 +605,7 @@ impl Plan<'_> {
             .copied()
             .filter(|author| !old_authors.iter().any(|old| old == author))
             .collect();
-        if self.model.is_none() && !added.is_empty() {
+        if self.message.model.is_none() && !added.is_empty() {
             out.errors.push(format!(
                 "{path} adds the llm author {}, so the commit needs --harness and --model",
                 added.join(", ")
@@ -634,7 +614,7 @@ impl Plan<'_> {
         if body == old_body {
             return;
         }
-        if let Some(model) = &self.model
+        if let Some(model) = &self.message.model
             && !models
                 .iter()
                 .any(|author| author.rsplit('/').next() == Some(model))
@@ -667,7 +647,7 @@ impl Plan<'_> {
         result: &mut CommitResult,
     ) -> anyhow::Result<Published> {
         let run = Run {
-            input: Some(self.message.clone().into_bytes()),
+            input: Some(self.message.text.clone().into_bytes()),
             ..Run::default()
         };
         let args = ["commit-tree", "-S", &candidate.tree, "-p", &candidate.head];
@@ -706,7 +686,7 @@ impl Plan<'_> {
         if !candidate.files.iter().all(same) {
             return Ok(Published::Moved);
         }
-        let subject = self.message.lines().next().unwrap_or_default();
+        let subject = self.message.text.lines().next().unwrap_or_default();
         let reflog = format!("cahier commit: {subject}");
         let committed: Changes = candidate
             .changes
@@ -727,7 +707,7 @@ impl Plan<'_> {
         result.sha = Some(sha.clone());
         for (path, (raw, text)) in &candidate.reformatted {
             match atomic::replace(&self.root.join(path), raw, text.as_bytes()) {
-                Ok(true) => {}
+                Ok(true) => result.reformatted.push(path.clone()),
                 Ok(false) => result.warnings.push(format!(
                     "{path} changed while the commit was made, the file keeps its newer content"
                 )),

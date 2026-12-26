@@ -14,6 +14,7 @@ use cahier::lock::RepoLock;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use serde_json::Value;
+use support::out::{expect, head, nothing_left, status};
 use support::{TestRepo, today};
 
 const TEST: &str = "projects/alpha/commit_test.md";
@@ -67,44 +68,12 @@ fn lock_file(repo: &TestRepo) -> PathBuf {
     repo.path().join(".git/index.lock")
 }
 
-// neither the lock of the index nor a scratch directory outlives a run that was not killed
-#[track_caller]
-fn nothing_left(repo: &TestRepo) {
-    let left: Vec<String> = fs::read_dir(repo.path().join(".git"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name == "index.lock" || name.starts_with("cahier-commit"))
-        .collect();
-    assert_eq!(left, [""; 0]);
-}
-
 // runs `commit` with `shim` in front of git, see `TestRepo::shim`
 fn commit_with(repo: &TestRepo, shim: &str, rest: &[&str]) -> Output {
     let path = repo.shim(shim);
     let out = repo.cahier_env(&[("PATH", &path)], &args(SUBJECT, rest));
     nothing_left(repo);
     out
-}
-
-// both streams, since a test looks for a fragment in either
-fn text(out: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    )
-}
-
-#[track_caller]
-fn expect(out: &Output, code: i32, fragment: &str) -> String {
-    let text = text(out);
-    assert_eq!(out.status.code(), Some(code), "{text}");
-    assert!(text.contains(fragment), "no {fragment:?} in {text}");
-    text
-}
-
-fn head(repo: &TestRepo) -> String {
-    repo.git(&["rev-parse", "HEAD"]).trim_end().to_owned()
 }
 
 fn committed_files(repo: &TestRepo) -> Vec<String> {
@@ -118,10 +87,6 @@ fn committed_files(repo: &TestRepo) -> Vec<String> {
         "HEAD",
     ]);
     out.split_terminator('\0').map(str::to_owned).collect()
-}
-
-fn status(repo: &TestRepo) -> String {
-    repo.git(&["-c", "core.quotePath=false", "status", "--porcelain"])
 }
 
 fn index(repo: &TestRepo) -> String {
@@ -158,11 +123,6 @@ fn usage_without_harness() {
 }
 
 #[test]
-fn usage_without_paths() {
-    expect(&commit(&wiki(), SUBJECT, &[]), 2, "name at least one path");
-}
-
-#[test]
 fn harness_and_model_from_the_environment() {
     let repo = wiki();
     add(&repo, TEST);
@@ -189,7 +149,7 @@ fn dry_run_new_untracked_entry() {
         0,
         "would commit",
     );
-    assert!(out.contains(&format!("reformatted: {TEST}")), "{out}");
+    assert!(out.contains(&format!("would reformat: {TEST}")), "{out}");
     assert_eq!(head(&repo), before);
     assert_eq!(repo.read(TEST), written);
     assert_eq!(index(&repo), staged);
@@ -224,7 +184,7 @@ fn body_refused() {
     add(&repo, TEST);
     expect(
         &commit(&repo, "projects/alpha: record a test\n\nmore", &[TEST]),
-        1,
+        2,
         "no body",
     );
 }
@@ -243,7 +203,16 @@ fn unknown_harness() {
         "model-1",
         TEST,
     ]);
-    expect(&out, 1, "unknown harness");
+    expect(&out, 2, "unknown harness");
+    let out = repo.cahier(
+        &[
+            &["commit", "-m", SUBJECT, "--model", "Model 1"],
+            &AGENT[..2],
+            &[TEST],
+        ]
+        .concat(),
+    );
+    expect(&out, 2, "bare lowercase identifier");
 }
 
 #[test]
@@ -308,10 +277,12 @@ fn manual_adding_llm_author() {
 #[test]
 fn link_to_file_left_out() {
     let repo = wiki();
-    let link = entry(TEST, &today(), "See [the other entry](commit_other.md).");
+    let link = entry(TEST, &today(), "See\n[the other entry](commit_other.md).");
     repo.write(TEST, &link);
     add(&repo, OTHER);
-    expect(&commit(&repo, SUBJECT, &[TEST]), 1, "broken link");
+    let out = expect(&commit(&repo, SUBJECT, &[TEST]), 1, "broken link");
+    assert!(!out.contains("reformat"), "{out}");
+    assert_eq!(repo.read(TEST), link);
     expect(&commit(&repo, SUBJECT, &[TEST, OTHER]), 0, "committed");
 }
 
@@ -350,6 +321,23 @@ fn a_directory_skips_ignored_files_and_other_repositories() {
         0,
         "projects/alpha/nested/ is a repository of its own, left out",
     );
+    assert_eq!(committed_files(&repo), [TEST]);
+}
+
+// other sessions write their files through temporary ones
+#[test]
+fn a_directory_skips_what_another_session_is_writing() {
+    let repo = wiki();
+    add(&repo, TEST);
+    repo.write("projects/alpha/.notes.md.123.tmp", "half\n");
+    repo.write("projects/alpha/.notes.md.123.4.tmp", "half\n");
+    repo.write("projects/alpha/gone.txt", "soon gone\n");
+    let out = commit_with(
+        &repo,
+        "case \"$*\" in *--others*) \"$REAL\" \"$@\"; rm projects/alpha/gone.txt; exit;; esac",
+        &["projects/alpha"],
+    );
+    expect(&out, 0, "committed");
     assert_eq!(committed_files(&repo), [TEST]);
 }
 
@@ -464,6 +452,20 @@ fn unchanged_path() {
         out.contains("global/notes.md is unchanged from HEAD"),
         "{out}"
     );
+}
+
+#[test]
+fn an_edit_the_formatter_takes_back() {
+    let repo = wiki();
+    let joined = add_wrapped(&repo, TEST);
+    let wrapped = repo.read(TEST);
+    repo.write(TEST, &joined);
+    repo.commit_all("projects/alpha: add a test");
+    repo.write(TEST, &wrapped);
+    let out = commit(&repo, SUBJECT, &[TEST]);
+    let out = expect(&out, 1, &format!("cahier fmt {TEST}"));
+    assert_eq!(out.lines().count(), 1, "{out}");
+    assert_eq!(repo.read(TEST), wrapped);
 }
 
 #[test]
@@ -960,52 +962,6 @@ fn a_signal_removes_the_scratch_directory() {
 }
 
 #[test]
-fn hidden_files_are_left_alone() {
-    let repo = wiki();
-    for name in ["skip-edit", "skip-gone", "same-edit", "same-gone"] {
-        repo.write(&format!("files/{name}.txt"), "one\n");
-    }
-    repo.commit_all("files: add four");
-    let skip = ["files/skip-edit.txt", "files/skip-gone.txt"];
-    let same = ["files/same-edit.txt", "files/same-gone.txt"];
-    repo.git(&[&["update-index", "--skip-worktree"], &skip[..]].concat());
-    repo.git(&[&["update-index", "--assume-unchanged"], &same[..]].concat());
-    for name in [skip[0], same[0]] {
-        repo.write(name, "a local edit\n");
-    }
-    for name in [skip[1], same[1]] {
-        fs::remove_file(repo.path().join(name)).unwrap();
-    }
-    let marks = || repo.git(&["ls-files", "-v", "files"]);
-    let marked = marks();
-    // named by itself, each is refused
-    for (names, mark) in [(skip, "skip-worktree"), (same, "assume-unchanged")] {
-        for name in names {
-            let message = format!("error: {name} is marked {mark} in the index");
-            expect(&commit(&repo, "files: change", &[name]), 1, &message);
-        }
-    }
-    repo.write("files/new.txt", "new\n");
-    let out = commit(&repo, "files: add one", &["files"]);
-    let out = expect(&out, 0, "committed");
-    for (names, mark) in [(skip, "skip-worktree"), (same, "assume-unchanged")] {
-        for name in names {
-            let message = format!("warning: {name} is marked {mark} in the index, left out");
-            assert!(out.contains(&message), "no {message:?} in {out}");
-        }
-    }
-    assert_eq!(committed_files(&repo), ["files/new.txt"]);
-    assert_eq!(marks(), format!("H files/new.txt\n{marked}"));
-    // a file that takes the place of their directory would drop them
-    fs::remove_dir_all(repo.path().join("files")).unwrap();
-    repo.write("files", "a file now\n");
-    let staged = index(&repo);
-    let out = commit(&repo, "files: make it a file", &["files"]);
-    expect(&out, 1, "is marked");
-    assert_eq!(index(&repo), staged);
-}
-
-#[test]
 fn a_failed_copy_back_is_reported_beside_the_commit() {
     let repo = wiki();
     let joined = add_wrapped(&repo, TEST);
@@ -1181,20 +1137,6 @@ fn an_edit_as_old_as_the_index_still_shows() {
     add(&repo, TEST);
     expect(&commit(&repo, SUBJECT, &[TEST]), 0, "committed");
     assert_eq!(repo.git(&short), shown);
-}
-
-#[test]
-fn a_sparse_checkout_is_refused() {
-    let repo = wiki();
-    repo.git(&[
-        "sparse-checkout",
-        "set",
-        "--no-cone",
-        "/*",
-        "!/projects/beta/",
-    ]);
-    add(&repo, TEST);
-    expect(&commit(&repo, SUBJECT, &["projects"]), 1, "sparse checkout");
 }
 
 #[test]
@@ -1421,7 +1363,7 @@ fn json_has_the_result() {
         report,
         serde_json::json!({
             "ok": true,
-            "dryRun": false,
+            "dry_run": false,
             "sha": head(&repo),
             "message": format!("{SUBJECT}\n\nAssisted-by: Example Editor (model-1)\n"),
             "files": [TEST],

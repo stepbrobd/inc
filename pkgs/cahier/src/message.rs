@@ -1,9 +1,8 @@
-//! Commit messages: parsing, rendering, and the rules for the subject, the scopes, the body and the trailers
+//! Commit messages: parsing, and the rules for the subject, the scopes, the body and the trailers
 //!
 //! Whitespace is Unicode White_Space without U+0085 and with U+FEFF, and `.` in a pattern stops at a carriage return
 //! and at U+2028 and U+2029 as well as at a newline.
 
-use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
@@ -16,14 +15,8 @@ use crate::problem::{Level, Problem};
 /// The scope that covers every path
 pub const TREEWIDE: &str = "treewide";
 
-/// Key of the trailers that name the authors of a ported commit
-pub const COAUTHOR: &str = "Co-authored-by";
-
 // the subject of a lock update, the one commit with a body of its own
 const LOCK_UPDATE: &str = "flake: bump inputs";
-
-// the start of the provenance line of a ported commit, followed by its source
-const PROVENANCE: &str = "based on ";
 
 const PUNCTUATION: [char; 6] = ['.', ',', ';', ':', '!', '?'];
 
@@ -74,8 +67,8 @@ pub struct Message {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lint {
     pub problems: Vec<Problem>,
-    /// The message with every fixable problem fixed, or the text as given when there was none
-    pub fixed: String,
+    /// The subject with every fixable problem fixed
+    pub subject: String,
     /// The paths the scopes name with brace groups expanded, `None` when the subject has no well formed scope
     pub scopes: Option<Vec<String>>,
 }
@@ -116,21 +109,6 @@ pub fn parse_message(text: &str) -> Message {
         body: paragraphs.iter().map(|p| p.join("\n")).collect(),
         trailers: trailers.unwrap_or_default(),
     }
-}
-
-/// The text of `m`, its blocks separated by blank lines and ending in a newline
-pub fn render_message(m: &Message) -> String {
-    let mut blocks = vec![m.subject.clone()];
-    blocks.extend(m.body.iter().cloned());
-    if !m.trailers.is_empty() {
-        let trailers: Vec<String> = m
-            .trailers
-            .iter()
-            .map(|(k, v)| format!("{k}: {v}"))
-            .collect();
-        blocks.push(trailers.join("\n"));
-    }
-    blocks.join("\n\n") + "\n"
 }
 
 // the parts of `scope` at the commas outside braces
@@ -277,36 +255,6 @@ pub fn covers(scope: &str, file: &str) -> bool {
     format!("{}{stem}", &file[..dir]) == scope
 }
 
-// `text` without the carriage returns right before each newline, borrowed when it has none
-fn without_crlf(text: &str) -> Cow<'_, str> {
-    if !text.contains("\r\n") {
-        return Cow::Borrowed(text);
-    }
-    let lines: Vec<&str> = text.split('\n').collect();
-    let last = lines.len() - 1;
-    let lines: Vec<&str> = lines
-        .iter()
-        .enumerate()
-        .map(|(at, line)| {
-            if at < last {
-                line.trim_end_matches('\r')
-            } else {
-                line
-            }
-        })
-        .collect();
-    Cow::Owned(lines.join("\n"))
-}
-
-// `text` without whitespace at the end of each line, borrowed when it has none
-fn without_trailing_space(text: &str) -> Cow<'_, str> {
-    if !text.split('\n').any(|line| line.ends_with(is_space)) {
-        return Cow::Borrowed(text);
-    }
-    let lines: Vec<&str> = text.split('\n').map(trim_end).collect();
-    Cow::Owned(lines.join("\n"))
-}
-
 // the problems of one message, without a path
 struct Report {
     problems: Vec<Problem>,
@@ -340,59 +288,33 @@ fn strip_provider(model: &str) -> &str {
     &model[model.rfind('/').map_or(0, |at| at + 1)..]
 }
 
-// a body of one line `based on <source>`, where the source starts with a character that is not whitespace
-fn is_provenance(body: &[String]) -> bool {
-    match body {
-        [line] => line
-            .strip_prefix(PROVENANCE)
-            .and_then(|rest| rest.chars().next())
-            .is_some_and(|c| !is_space(c)),
-        _ => false,
-    }
-}
-
 /// Checks the subject, the scopes, the body and the trailers of the message `text`
 ///
 /// `text` is the message as git stores it, every line of it part of the message, one that starts with `#` included.
-///
-/// Line endings of `\r\n` are one fixable problem, and whitespace at the end of a line another, as git removes it
-/// from a message. The rules after them check the text with both fixed. Blank lines after the last line are no
-/// problem, since the message is read without them.
+/// Blank lines after the last line are no problem, since the message is read without them.
 ///
 /// The subject reads `scope: summary`, with a lowercase ASCII summary outside code spans that ends in no
-/// punctuation, and a blank line after it unless the message starts with a blank line. The scope is lowercase paths
-/// joined by commas, at most `commits.max_scopes` of them, each with at most one brace group, and in the canonical
-/// form of [`canonical_scope`]. Only the lock update and a ported commit carry a body. The trailers are
-/// `commits.trailer` with a known harness and a model that matches `schema.patterns.model` once its provider prefix
-/// is gone, each once, and [`COAUTHOR`] on a ported commit. A line `Key:` with no value is no trailer, so its
-/// paragraph is body.
+/// punctuation, and a blank line after it. The scope is lowercase paths joined by commas, at most
+/// `commits.max_scopes` of them, each with at most one brace group, and in the canonical form of [`canonical_scope`].
+/// Only the lock update carries a body. The trailers are `commits.trailer` with a known harness and a model that
+/// matches `schema.patterns.model`, each once. A line `Key:` with no value is no trailer, so its paragraph is body.
 ///
-/// Problems with a mechanical fix are `fixable`, and [`Lint::fixed`] has all of them fixed and keeps the others, so
-/// it may still fail. Linting it again finds nothing more to fix.
+/// The order of the scope and the punctuation at the end are `fixable`, and [`Lint::subject`] has both fixed.
 pub fn lint_message(text: &str, cfg: &Config) -> Lint {
     let commits = &cfg.commits;
     let mut out = Report {
         problems: Vec::new(),
     };
-    let mut changed = false;
-    let lf = without_crlf(text);
-    if matches!(lf, Cow::Owned(_)) {
-        out.fixable("carriage returns in line endings, which must be LF");
-        changed = true;
+    if text.split('\n').any(|line| line.ends_with(is_space)) {
+        out.error("trailing whitespace on a line");
     }
-    let clean = without_trailing_space(&lf);
-    if matches!(clean, Cow::Owned(_)) {
-        out.fixable("trailing whitespace on a line");
-        changed = true;
-    }
-    let mut m = parse_message(&clean);
-
+    let m = parse_message(text);
+    let mut subject = m.subject.clone();
     let mut scopes = None;
     match SUBJECT.captures(&m.subject) {
         None => out.error("subject must be scope: summary"),
         Some(caps) => {
             let mut scope = caps[1].to_owned();
-            let mut summary = caps.get(2).map_or("", |m| m.as_str()).to_owned();
             if !SCOPE_CHARS.is_match(&scope) {
                 out.error(format!(
                     "scope {scope} must be lowercase paths joined by commas"
@@ -406,7 +328,6 @@ pub fn lint_message(text: &str, cfg: &Config) -> Lint {
                 if canonical != scope {
                     out.fixable(format!("scope {scope} should read {canonical}"));
                     scope = canonical;
-                    changed = true;
                 }
                 let parts = split_top(&scope);
                 if parts.len() > commits.max_scopes {
@@ -417,32 +338,22 @@ pub fn lint_message(text: &str, cfg: &Config) -> Lint {
                 }
                 scopes = Some(parts.into_iter().flat_map(expand_part).collect());
             }
-            // the marks at the end go with the whitespace between them, and a summary of marks alone keeps them
-            let mut kept = summary.len();
-            if summary.ends_with(PUNCTUATION) {
-                kept = summary
-                    .trim_end_matches(|c| PUNCTUATION.contains(&c) || is_space(c))
-                    .len();
-                if kept == 0 {
-                    out.error("subject ends with punctuation");
-                } else {
-                    out.fixable("subject ends with punctuation");
-                    summary.truncate(kept);
-                    changed = true;
-                }
-            }
-            let content = &summary[..kept];
-            let prose = CODE_SPAN.replace_all(content, "");
-            if trim(content).is_empty() {
+            // the marks at the end go with the whitespace between them
+            let given = caps.get(2).map_or("", |m| m.as_str());
+            let summary = given.trim_end_matches(|c| PUNCTUATION.contains(&c) || is_space(c));
+            if summary.is_empty() {
                 out.error("empty summary");
+            } else if given.ends_with(PUNCTUATION) {
+                out.fixable("subject ends with punctuation");
             }
+            let prose = CODE_SPAN.replace_all(summary, "");
             if prose.chars().any(|c| c.is_ascii_uppercase()) {
                 out.error("subject must be lowercase outside backticks");
             }
             if prose.contains(';') {
                 out.error("semicolon in subject");
             }
-            if content.chars().any(|c| !(' '..='~').contains(&c)) {
+            if summary.chars().any(|c| !(' '..='~').contains(&c)) {
                 out.error("non-ascii character in subject");
             }
             if prose.contains(['(', ')']) {
@@ -451,101 +362,50 @@ pub fn lint_message(text: &str, cfg: &Config) -> Lint {
             if let Some(word) = cfg.prose.banned.find(&prose) {
                 out.warning(format!("banned word in subject: {}", word.as_str()));
             }
-            // without a summary the subject ends at the colon, which leaves no trailing whitespace to report again
-            m.subject = if summary.is_empty() {
-                format!("{scope}:")
-            } else {
-                format!("{scope}: {summary}")
-            };
+            subject = format!("{scope}: {summary}");
         }
     }
-
-    // git reads every line up to the first blank one as the subject, and a blank first line separates nothing
-    let mut lines = clean.split('\n').map(|line| !trim(line).is_empty());
-    if lines.next() == Some(true) && lines.next() == Some(true) {
-        out.fixable("no blank line after the subject");
-        changed = true;
+    if text.split('\n').nth(1).is_some_and(|line| !line.is_empty()) {
+        out.error("no blank line after the subject");
     }
-
-    let lock_update = m.subject == LOCK_UPDATE;
-    let coauthored = m.trailers.iter().any(|(key, _)| key == COAUTHOR);
-    let provenance = is_provenance(&m.body);
-    if !m.body.is_empty() && !lock_update && !(provenance && coauthored) {
+    if !m.body.is_empty() && subject != LOCK_UPDATE {
         out.error("no body, the subject carries the change");
     }
-
     let assisted = &commits.trailer;
     let mut seen = HashSet::new();
-    let mut trailers = Vec::new();
-    for (mut key, mut value) in std::mem::take(&mut m.trailers) {
-        if key.to_lowercase() == assisted.to_lowercase() {
-            if key != *assisted {
-                out.fixable(format!("trailer key {key} should read {assisted}"));
-                key = assisted.clone();
-                changed = true;
-            }
-            if let Some(want) = assisted_fix(&value, cfg, &mut out) {
-                out.fixable(format!("{assisted}: {value} should read {want}"));
-                value = want;
-                changed = true;
-            }
-            if !seen.insert(value.clone()) {
-                out.fixable(format!("duplicate {assisted}: {value}"));
-                changed = true;
-                continue;
-            }
-        } else if key == COAUTHOR {
-            if !provenance {
-                out.error(format!(
-                    "{COAUTHOR} is only for ported commits with a based on line, never for llm involvement"
-                ));
-            }
-        } else {
+    for (key, value) in &m.trailers {
+        if key != assisted {
             out.error(format!("unknown trailer {key}"));
+            continue;
         }
-        trailers.push((key, value));
+        check_assisted(value, cfg, &mut out);
+        if !seen.insert(value) {
+            out.error(format!("duplicate {assisted}: {value}"));
+        }
     }
-    m.trailers = trailers;
     Lint {
         problems: out.problems,
-        fixed: if changed {
-            render_message(&m)
-        } else {
-            text.to_owned()
-        },
+        subject,
         scopes,
     }
 }
 
-// the canonical form of the harness and model trailer `value` when it is valid and reads otherwise, with an error in
-// `out` when it is not valid
-fn assisted_fix(value: &str, cfg: &Config, out: &mut Report) -> Option<String> {
-    let commits = &cfg.commits;
+// reports a harness and model trailer `value` that names either in another form than `commit` writes
+fn check_assisted(value: &str, cfg: &Config, out: &mut Report) {
+    let trailer = &cfg.commits.trailer;
     let Some(caps) = ASSISTED.captures(value) else {
-        out.error(format!(
-            "{} must read harness (model): {value}",
-            commits.trailer
-        ));
-        return None;
+        return out.error(format!("{trailer} must read harness (model): {value}"));
     };
-    let (named, given) = (&caps[1], &caps[2]);
-    let harness = commits
-        .harness_aliases
-        .get(named)
-        .map_or(named, String::as_str);
-    let model = strip_provider(given);
-    if !commits.harnesses.iter().any(|h| h == harness) {
+    let (harness, model) = (&caps[1], &caps[2]);
+    if !cfg.commits.harnesses.iter().any(|known| known == harness) {
         out.error(format!(
-            "unknown harness {named}, add it to commits.harnesses if it is new"
+            "unknown harness {harness}, add it to commits.harnesses if it is new"
         ));
     } else if !cfg.schema.patterns.model.is_match(model) {
         out.error(format!(
-            "model must be a bare lowercase identifier: {given}"
+            "model must be a bare lowercase identifier: {model}"
         ));
-    } else if harness != named || model != given {
-        return Some(format!("{harness} ({model})"));
     }
-    None
 }
 
 /// The configured harness that `input` names, `None` when it names none
@@ -598,8 +458,6 @@ pub fn model_id(input: &str, cfg: &Config) -> Option<String> {
 mod tests {
     use std::path::Path;
 
-    use proptest::prelude::*;
-
     use super::*;
     use crate::problem::Level;
 
@@ -607,11 +465,8 @@ mod tests {
         Config::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wiki")).unwrap()
     }
 
-    // loaded once, since the proptest lints thousands of messages
-    static CONFIG: LazyLock<Config> = LazyLock::new(config);
-
     fn lint(text: &str) -> Lint {
-        lint_message(text, &CONFIG)
+        lint_message(text, &config())
     }
 
     // the problems as level, message and whether a fix applies, all without a path
@@ -640,11 +495,12 @@ mod tests {
         let text = "projects/alpha: record a test\n\nAssisted-by: Example Editor (model-1)\n";
         let out = lint(text);
         assert_eq!(problems(&out), []);
-        assert_eq!(out.fixed, text);
+        assert_eq!(out.subject, "projects/alpha: record a test");
         assert_eq!(out.scopes, strings(&["projects/alpha"]));
-        // without a fix the text comes back as given, without a newline at the end too
-        let bare = "global: x";
-        assert_eq!(lint(bare).fixed, bare);
+        // without a newline at the end, and with several
+        for text in ["global: x", "global: x\n\n\n"] {
+            assert_eq!(problems(&lint(text)), [], "{text:?}");
+        }
     }
 
     #[test]
@@ -665,42 +521,14 @@ mod tests {
             messages("projects/alpha: record a test\n\nA body.\n"),
             ["no body, the subject carries the change"]
         );
-        // the lock update may carry one, and a ported commit its provenance line with co-authors
+        // the lock update may carry one
         assert_eq!(messages("flake: bump inputs\n\nmore detail\n"), NONE);
-        let ported = "projects/alpha: add a parser\n\nbased on example/alpha#1 at 1234567\n\nCo-authored-by: Test Author <test@example.com>\n";
-        assert_eq!(messages(ported), NONE);
-        assert_eq!(
-            messages("projects/alpha: add a parser\n\nbased on example/alpha#1\n"),
-            ["no body, the subject carries the change"]
-        );
-        assert_eq!(
-            messages(
-                "projects/alpha: add a parser\n\nCo-authored-by: Test Author <test@example.com>\n"
-            ),
-            [
-                "Co-authored-by is only for ported commits with a based on line, never for llm involvement"
-            ]
-        );
-        // a co-author without a value is no trailer, so its paragraph is body and the commit is not a ported one
-        let none = "no body, the subject carries the change";
-        assert_eq!(
-            messages("global: x\n\nbased on abc\n\nCo-authored-by:\n"),
-            [none]
-        );
-        assert_eq!(
-            messages(
-                "global: x\n\nbased on abc\n\nCo-authored-by: \nCo-authored-by: Test Author <test@example.com>\n"
-            ),
-            [TRAILING, none]
-        );
-        // in the lock update such a line is body, which it may carry
-        assert_eq!(messages("flake: bump inputs\n\nInputs:\n"), NONE);
     }
 
     #[test]
     fn sibling_scopes_are_grouped() {
         let out = lint("projects/alpha,projects/beta: x\n");
-        assert_eq!(out.fixed, "projects/{alpha,beta}: x\n");
+        assert_eq!(out.subject, "projects/{alpha,beta}: x");
         assert_eq!(
             problems(&out),
             [(
@@ -781,139 +609,33 @@ mod tests {
         assert_eq!(model("model-1").as_deref(), Some("model-1"));
         assert_eq!(model("vendor/Model-1"), None);
         assert_eq!(model("model-1/"), None);
-
-        // in a trailer the alias and the prefix are fixed together
-        let out = lint("projects/alpha: x\n\nAssisted-by: ee (vendor/model-1)\n");
-        assert_eq!(
-            out.fixed,
-            "projects/alpha: x\n\nAssisted-by: Example Editor (model-1)\n"
-        );
-        assert_eq!(
-            problems(&out),
-            [(
-                Level::Error,
-                "Assisted-by: ee (vendor/model-1) should read Example Editor (model-1)",
-                true
-            )]
-        );
     }
 
     #[test]
     fn terminal_punctuation_is_fixable() {
-        let out = lint("projects/alpha: record a test.!\n");
-        assert_eq!(out.fixed, "projects/alpha: record a test\n");
-        assert_eq!(
-            problems(&out),
-            [(Level::Error, "subject ends with punctuation", true)]
-        );
-        // whitespace between the marks goes with them, so the fix leaves no mark and no trailing space behind
-        let trailer = "\n\nAssisted-by: Example Editor (model-1)\n";
-        for (text, want) in [
-            ("global: x .\n".to_owned(), "global: x\n".to_owned()),
-            ("global: x . .\n".to_owned(), "global: x\n".to_owned()),
-            (
-                format!("global: x . .{trailer}"),
-                format!("global: x{trailer}"),
-            ),
-        ] {
-            let out = lint(&text);
+        // whitespace between the marks goes with them
+        for text in ["global: x.!\n", "global: x .\n", "global: x . .\n"] {
+            let out = lint(text);
             assert_eq!(
                 problems(&out),
                 [(Level::Error, "subject ends with punctuation", true)],
                 "{text:?}"
             );
-            assert_eq!(out.fixed, want, "{text:?}");
-            assert_eq!(problems(&lint(&want)), [], "{want:?}");
+            assert_eq!(out.subject, "global: x", "{text:?}");
         }
-        // a summary of punctuation alone has nothing to keep, so no fix applies
-        for text in ["global: ...\n", "global: . .\n"] {
-            let out = lint(text);
+        // marks alone leave nothing to keep
+        for text in ["global: ...\n", "global: . .\n", "global:\n"] {
             assert_eq!(
-                problems(&out),
-                [
-                    (Level::Error, "subject ends with punctuation", false),
-                    (Level::Error, "empty summary", false)
-                ],
+                problems(&lint(text)),
+                [(Level::Error, "empty summary", false)],
                 "{text:?}"
             );
-            assert_eq!(out.fixed, text);
         }
-        // a space after the marks is trailing whitespace, which goes first
-        let spaced = lint(&format!("global: x. {trailer}"));
-        assert_eq!(
-            problems(&spaced),
-            [
-                (Level::Error, TRAILING, true),
-                (Level::Error, "subject ends with punctuation", true)
-            ]
-        );
-        assert_eq!(spaced.fixed, format!("global: x{trailer}"));
+        assert_eq!(messages("global:x\n"), ["subject must be scope: summary"]);
     }
 
     #[test]
-    fn crlf_is_fixable() {
-        let crlf = "carriage returns in line endings, which must be LF";
-        let out = lint("global: x\r\n\r\nAssisted-by: Example Editor (model-1)\r\n");
-        assert_eq!(problems(&out), [(Level::Error, crlf, true)]);
-        assert_eq!(
-            out.fixed,
-            "global: x\n\nAssisted-by: Example Editor (model-1)\n"
-        );
-        // the rest is checked as with LF, and several carriage returns before one newline are one line ending
-        let out = lint("Global: x\r\r\n\r\nassisted-by: ee (model-1)\r\n");
-        assert_eq!(
-            problems(&out),
-            [
-                (Level::Error, crlf, true),
-                (
-                    Level::Error,
-                    "scope Global must be lowercase paths joined by commas",
-                    false
-                ),
-                (
-                    Level::Error,
-                    "trailer key assisted-by should read Assisted-by",
-                    true
-                ),
-                (
-                    Level::Error,
-                    "Assisted-by: ee (model-1) should read Example Editor (model-1)",
-                    true
-                ),
-            ]
-        );
-        assert_eq!(
-            out.fixed,
-            "Global: x\n\nAssisted-by: Example Editor (model-1)\n"
-        );
-        // a carriage return inside a line is no line ending
-        let out = lint("global: a\rb\r\n");
-        assert_eq!(
-            problems(&out),
-            [
-                (Level::Error, crlf, true),
-                (Level::Error, "subject must be scope: summary", false)
-            ]
-        );
-        assert_eq!(out.fixed, "global: a\rb\n");
-    }
-
-    #[test]
-    fn subject_needs_a_blank_line() {
-        let out = lint("global: a\nAssisted-by: Example Editor (model-1)\n");
-        assert_eq!(
-            problems(&out),
-            [(Level::Error, "no blank line after the subject", true)]
-        );
-        assert_eq!(
-            out.fixed,
-            "global: a\n\nAssisted-by: Example Editor (model-1)\n"
-        );
-        // a line of whitespace is blank once its whitespace is gone
-        assert_eq!(
-            messages("global: a\n\u{3000}\nAssisted-by: Example Editor (model-1)\n"),
-            [TRAILING]
-        );
+    fn whitespace_rules() {
         assert_eq!(
             messages("global: a\nmore\n"),
             [
@@ -921,270 +643,26 @@ mod tests {
                 "no body, the subject carries the change"
             ]
         );
-        // without a subject on the first line there is nothing to separate, and the line below reads as a trailer
-        let text = "\nglobal: a\n";
-        assert_eq!(
-            problems(&lint(text)),
-            [
-                (Level::Error, "subject must be scope: summary", false),
-                (Level::Error, "unknown trailer global", false)
-            ]
-        );
-        assert_eq!(lint(text).fixed, text);
-    }
-
-    const TRAILING: &str = "trailing whitespace on a line";
-
-    #[test]
-    fn trailing_whitespace_is_fixable() {
-        let out = lint("global: x \n\nAssisted-by: Example Editor (model-1)\t\n\n");
-        assert_eq!(problems(&out), [(Level::Error, TRAILING, true)]);
-        assert_eq!(
-            out.fixed,
-            "global: x\n\nAssisted-by: Example Editor (model-1)\n"
-        );
-        // the rules see the message without it, so a mark before a space ends the summary
-        assert_eq!(
-            messages("global: x. \n\nAssisted-by: Example Editor (model-1)\n"),
-            [TRAILING, "subject ends with punctuation"]
-        );
-        // whitespace other than ASCII counts, U+0085 does not
-        assert_eq!(messages("global: x\u{3000}\n"), [TRAILING]);
-        assert_eq!(
-            messages("global: x\u{85}\n"),
-            ["non-ascii character in subject"]
-        );
-        // a newline at the end, none, or blank lines after the last line are no problem, since the rules read the
-        // message without them, and a carriage return line ending is its own problem
-        for text in ["global: x\n", "global: x", "global: x\n\n\n"] {
-            assert_eq!(problems(&lint(text)), [], "{text:?}");
-            assert_eq!(lint(text).fixed, text);
+        // whitespace other than ASCII counts, and a carriage return at the end of a line is whitespace
+        for text in [
+            "global: x\u{3000}\n",
+            "global: x\n\nAssisted-by: Example Editor (model-1)\r\n",
+        ] {
+            assert!(
+                messages(text).contains(&"trailing whitespace on a line".to_owned()),
+                "{text:?}"
+            );
         }
-        // a line of whitespace after the last line is whitespace at a line end
-        assert_eq!(messages("global: x\n\n \n"), [TRAILING]);
-        assert_eq!(
-            messages("global: x \r\n"),
-            [
-                "carriage returns in line endings, which must be LF",
-                TRAILING
-            ]
-        );
     }
 
     #[test]
     fn trailer_without_a_value_is_body() {
-        // once the space after its colon is gone it is no trailer, at the end of the block or before others
-        let none = "no body, the subject carries the change";
-        for text in [
-            "global: x\n\nKey:\n",
-            "global: x\n\nKey:\nAssisted-by: Example Editor (model-1)\n",
-            "global: x\n\nAssisted-by: Example Editor (model-1)\nKey:\n",
-            "global: x\n\nAssisted-by:\n",
-        ] {
-            assert_eq!(messages(text), [none], "{text:?}");
-            assert_eq!(lint(text).fixed, text);
-        }
-        let out = lint("global: x\n\nKey: \nAssisted-by: Example Editor (model-1)\n");
-        assert_eq!(
-            problems(&out),
-            [(Level::Error, TRAILING, true), (Level::Error, none, false)]
-        );
-        assert_eq!(
-            out.fixed,
-            "global: x\n\nKey:\nAssisted-by: Example Editor (model-1)\n"
-        );
-    }
-
-    #[test]
-    fn scope_without_summary() {
-        // the space after the colon is trailing whitespace, and what is left still has an empty summary
-        let out = lint("global: \n\nAssisted-by: Example Editor (model-1)\n");
-        assert_eq!(
-            problems(&out),
-            [
-                (Level::Error, TRAILING, true),
-                (Level::Error, "empty summary", false)
-            ]
-        );
-        assert_eq!(
-            out.fixed,
-            "global:\n\nAssisted-by: Example Editor (model-1)\n"
-        );
-        assert_eq!(messages("global:\n"), ["empty summary"]);
-        // a scope fix keeps the subject without a trailing space
-        let out = lint("projects/beta,projects/alpha:\n");
-        assert_eq!(out.fixed, "projects/{alpha,beta}:\n");
-        assert_eq!(messages(&out.fixed), ["empty summary"]);
-        // text right after the colon is no summary
-        assert_eq!(messages("global:x\n"), ["subject must be scope: summary"]);
-    }
-
-    // `text` linted, then its fixed text linted again, which must find nothing left to fix and keep the text
-    fn settles(text: &str) -> (Lint, Lint) {
-        let first = lint(text);
-        let second = lint(&first.fixed);
-        assert!(
-            second.problems.iter().all(|p| !p.fixable),
-            "{text:?} left {:?}",
-            second.problems
-        );
-        assert_eq!(second.fixed, first.fixed, "{text:?}");
-        (first, second)
-    }
-
-    #[test]
-    fn fixes_settle_in_one_pass() {
-        // each message with whether the first lint finds something to fix
-        let cases = [
-            ("projects/beta,projects/alpha: x\n", true),
-            ("projects/{beta,alpha,beta}: x\n", true),
-            ("global: x . !\n", true),
-            ("global: x\r\n", true),
-            ("global: x\nAssisted-by: Example Editor (model-1)\n", true),
-            ("global: x\n\nASSISTED-BY: ee (vendor/model-1)\n", true),
-            (
-                "global: x\n\nAssisted-by: ee (model-1)\nAssisted-by: Example Editor (model-1)\n",
-                true,
-            ),
-            (
-                "projects/beta,ideas/gamma,projects/alpha: x .\r\nassisted-by: ee (vendor/model-1)\r\nAssisted-by: Example Editor (model-1)\r\n",
-                true,
-            ),
-            (
-                "src/{b,a}: x !\n\n\nAssisted-by: Example Editor (vendor/model-1) \n",
-                true,
-            ),
-            ("global: x\r\r\n\r\nAssisted-by: ee (model-1)\r\n", true),
-            ("flake: bump inputs.\r\nmore\r\n", true),
-            (
-                "projects/{beta,alpha}: ...\nAssisted-by: ee (model-1)\n",
-                true,
-            ),
-            ("Projects/beta,projects/alpha: X .\nmore\r\n", true),
-            // a duplicate with a trailing space used to come last once the others were gone, and lose the space
-            (
-                "global: x\n\nAssisted-by: Example Editor (model-1)\nAssisted-by: Example Editor (model-1) \nAssisted-by: Example Editor (model-1)\n",
-                true,
-            ),
-            // a trailer without a value used to turn the trailers into body only once it came last, and now makes
-            // them body in both passes
-            (
-                "global: x\n\nAssisted-by: Example Editor (model-1)\nKey: \nAssisted-by: Example Editor (model-1)\n",
-                true,
-            ),
-            ("global: x \n\nKey:\t\n", true),
-            (
-                "global: x\n\nbased on abc\n\nCo-authored-by: \nCo-authored-by: Test Author <test@example.com>\n",
-                true,
-            ),
-            ("flake: bump inputs\n\nInputs: \n", true),
-            ("global: \n\nAssisted-by: Example Editor (model-1)\n", true),
-            ("projects/beta,projects/alpha:\n", true),
-            // a message that starts with a blank line has no subject to separate
-            ("\nglobal: a\n", false),
-            ("\n\nglobal: a\nmore\n", false),
-        ];
-        for (text, fixes) in cases {
-            let (first, second) = settles(text);
+        for lines in ["Key:", "Key:\nAssisted-by: Example Editor (model-1)"] {
             assert_eq!(
-                first.problems.iter().any(|p| p.fixable),
-                fixes,
-                "{text:?} {:?}",
-                first.problems
+                messages(&format!("global: x\n\n{lines}\n")),
+                ["no body, the subject carries the change"],
+                "{lines:?}"
             );
-            if !fixes {
-                assert_eq!(first.fixed, text);
-            }
-            // the second lint reports what the first could not fix
-            let unfixed: Vec<&Problem> = first.problems.iter().filter(|p| !p.fixable).collect();
-            assert_eq!(
-                unfixed,
-                second.problems.iter().collect::<Vec<_>>(),
-                "{text:?}"
-            );
-        }
-        // found by the proptest, marks alone used to leave a mark behind
-        let (first, _) = settles("projects/beta: . !");
-        assert_eq!(first.fixed, "projects/beta: . !");
-    }
-
-    // messages of a scope, a summary and further lines, built from the pieces the fixes act on
-    fn message() -> impl Strategy<Value = String> {
-        let select = |items: &[&'static str]| prop::sample::select(items.to_vec());
-        let scope = prop::collection::vec(
-            select(&[
-                "projects/beta",
-                "projects/alpha",
-                "ideas/gamma",
-                "global",
-                "src/{b,a}",
-                "flake",
-                "A",
-                "",
-            ]),
-            1..4,
-        );
-        let summary = prop::collection::vec(
-            select(&[
-                "x",
-                "bump inputs",
-                "A",
-                " ",
-                "\u{3000}",
-                ".",
-                " .",
-                ". !",
-                ";",
-                "`a.`",
-                "\r",
-                "\u{2028}",
-            ]),
-            0..6,
-        );
-        let line = (
-            select(&["\n", "\n\n", "\r\n", "\r\n\r\n", "\r\r\n", "\n \n"]),
-            select(&[
-                "Assisted-by: ee (vendor/model-1)",
-                "assisted-by: Example Editor (model-1)",
-                "Assisted-by: Example Editor (model-1)",
-                "Assisted-by: Example Editor (model-1) ",
-                "Assisted-by: Example Editor (model-1)\u{3000}",
-                "assisted-by: ee (model-1)\t",
-                "Assisted-by:",
-                "Co-authored-by: Test Author <test@example.com>",
-                "based on x",
-                "Key: v",
-                "Key: ",
-                "Key:",
-                "more",
-                "more ",
-                " ",
-                "",
-            ]),
-        );
-        let end = select(&["", "\n", " \n", "\r\n", "\r", "\n\n"]);
-        (
-            select(&["", "", "\n", " \n"]),
-            scope,
-            select(&[": ", ":", " : "]),
-            summary,
-            prop::collection::vec(line, 0..7),
-            end,
-        )
-            .prop_map(|(start, scope, colon, summary, lines, end)| {
-                let mut text = format!("{start}{}{colon}{}", scope.join(","), summary.concat());
-                for (gap, line) in lines {
-                    text.push_str(gap);
-                    text.push_str(line);
-                }
-                text + end
-            })
-    }
-
-    proptest! {
-        #[test]
-        fn generated_fixes_settle_in_one_pass(text in message()) {
-            settles(&text);
         }
     }
 
@@ -1234,32 +712,20 @@ mod tests {
 
     #[test]
     fn trailer_rules() {
-        let out = lint(
-            "global: x\n\nassisted-by: Example Editor (model-1)\nAssisted-by: Example Editor (model-1)\n",
-        );
         assert_eq!(
-            problems(&out),
-            [
-                (
-                    Level::Error,
-                    "trailer key assisted-by should read Assisted-by",
-                    true
-                ),
-                (
-                    Level::Error,
-                    "duplicate Assisted-by: Example Editor (model-1)",
-                    true
-                ),
-            ]
+            messages(
+                "global: x\n\nAssisted-by: Example Editor (model-1)\nAssisted-by: Example Editor (model-1)\n"
+            ),
+            ["duplicate Assisted-by: Example Editor (model-1)"]
         );
-        assert_eq!(
-            out.fixed,
-            "global: x\n\nAssisted-by: Example Editor (model-1)\n"
-        );
-        let cases: [(&str, &str); 5] = [
+        let cases: [(&str, &str); 6] = [
             (
                 "Signed-off-by: Test Author <test@example.com>",
                 "unknown trailer Signed-off-by",
+            ),
+            (
+                "assisted-by: Example Editor (model-1)",
+                "unknown trailer assisted-by",
             ),
             (
                 "Assisted-by: Example Editor",
@@ -1270,8 +736,8 @@ mod tests {
                 "unknown harness Missing Editor, add it to commits.harnesses if it is new",
             ),
             (
-                "Assisted-by: Example Editor (vendor/Model-1)",
-                "model must be a bare lowercase identifier: vendor/Model-1",
+                "Assisted-by: Example Editor (vendor/model-1)",
+                "model must be a bare lowercase identifier: vendor/model-1",
             ),
             // the model keeps the spaces the trailer gives it
             (
@@ -1291,7 +757,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_and_render() {
+    fn paragraphs_and_trailers() {
         let text = "global: x\n\nfirst\nlines\n\n\nsecond\n\nKey: \nOther-Key: a: b\n";
         let m = parse_message(text);
         assert_eq!(m.subject, "global: x");
@@ -1302,10 +768,6 @@ mod tests {
                 ("Key".to_owned(), String::new()),
                 ("Other-Key".to_owned(), "a: b".to_owned())
             ]
-        );
-        assert_eq!(
-            render_message(&m),
-            "global: x\n\nfirst\nlines\n\nsecond\n\nKey: \nOther-Key: a: b\n"
         );
         // a trailer needs the space after its colon, which the end of the message loses
         for text in [
@@ -1321,7 +783,6 @@ mod tests {
         let m = parse_message("global: x\n\nKey: value\nnot one\n");
         assert_eq!(m.body, ["Key: value\nnot one"]);
         assert_eq!(m.trailers, []);
-        assert_eq!(render_message(&parse_message("")), "\n");
     }
 
     #[test]
@@ -1337,20 +798,6 @@ mod tests {
         assert_eq!(
             messages("global: x\n\nAssisted-by: Example\u{2028}Editor (model-1)\n"),
             ["no body, the subject carries the change"]
-        );
-        // the source of a provenance line is one character that is not whitespace
-        let ported = |line: &str| {
-            messages(&format!(
-                "global: x\n\n{line}\n\nCo-authored-by: Test Author <test@example.com>\n"
-            ))
-        };
-        assert_eq!(ported("based on \u{85}"), NONE);
-        assert_eq!(
-            ported("based on \u{3000}x"),
-            [
-                "no body, the subject carries the change",
-                "Co-authored-by is only for ported commits with a based on line, never for llm involvement"
-            ]
         );
     }
 }

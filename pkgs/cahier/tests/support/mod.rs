@@ -8,6 +8,8 @@
 // each test binary uses a different part of this module
 #![allow(dead_code)]
 
+pub mod out;
+
 use std::env;
 use std::ffi::OsStr;
 use std::fs::{self, File};

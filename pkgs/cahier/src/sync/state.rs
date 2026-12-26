@@ -6,13 +6,14 @@ use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use anyhow::Context;
+use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
 use crate::atomic;
 use crate::git::Git;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(default)]
 pub struct Status {
     pub last_fetch: Option<Stamp>,
     pub last_push: Option<Stamp>,
@@ -45,6 +46,12 @@ impl Stamp {
             ok: error.is_none(),
             error,
         }
+    }
+
+    pub fn time(&self) -> anyhow::Result<DateTime<Local>> {
+        let at = DateTime::parse_from_rfc3339(&self.at)
+            .with_context(|| format!("Unexpected time {}", self.at))?;
+        Ok(at.into())
     }
 }
 
@@ -82,12 +89,12 @@ impl Blocked {
 }
 
 fn now() -> String {
-    let now = chrono::Local::now();
+    let now = Local::now();
     now.format("%Y-%m-%dT%H:%M:%S%:z").to_string()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "snake_case")]
 pub enum BlockReason {
     /// The tip has errors that `check` reports
     CheckFailed,

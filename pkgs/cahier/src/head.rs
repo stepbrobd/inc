@@ -5,9 +5,9 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 
-use crate::git::{Git, Out, Run};
+use crate::git::{Git, Run, answer, contains, failure, records, rev};
 use crate::lock::{Deferred, IndexLock, LockError, RepoLock};
 
 /// How long a move waits for another cahier process
@@ -32,8 +32,6 @@ pub type Changes = BTreeMap<String, Option<(String, String)>>;
 /// One entry of an index
 #[derive(Debug, PartialEq)]
 pub struct Staged {
-    // `S` for skip-worktree, a small letter for assume-unchanged
-    tag: char,
     /// Mode, object and stage
     meta: String,
     pub path: String,
@@ -47,12 +45,10 @@ impl Staged {
 
 /// The entries of the index `git` uses
 pub fn staged(git: &Git) -> anyhow::Result<Vec<Staged>> {
-    let out = git.ok_bytes(&["ls-files", "-s", "-v", "-z"], Run::default())?;
+    let out = git.ok_bytes(&["ls-files", "-s", "-z"], Run::default())?;
     let parse = |record: &str| {
-        let (head, path) = record.split_once('\t')?;
-        let (tag, meta) = head.split_once(' ')?;
+        let (meta, path) = record.split_once('\t')?;
         Some(Staged {
-            tag: tag.chars().next()?,
             meta: meta.to_owned(),
             path: path.to_owned(),
         })
@@ -68,15 +64,6 @@ pub fn staged(git: &Git) -> anyhow::Result<Vec<Staged>> {
 /// The entries of `path`, one per stage
 pub fn entries<'a>(index: &'a [Staged], path: &str) -> Vec<&'a Staged> {
     index.iter().filter(|entry| entry.path == path).collect()
-}
-
-/// The mark that hides changes of `path` from git, `None` without one
-pub fn mark(index: &[Staged], path: &str) -> Option<&'static str> {
-    match index.iter().find(|entry| entry.path == path)?.tag {
-        'S' | 's' => Some("skip-worktree"),
-        tag if tag.is_ascii_lowercase() => Some("assume-unchanged"),
-        _ => None,
-    }
 }
 
 /// Applies `changes` to the index `git` uses
@@ -279,50 +266,4 @@ pub fn unfinished(git: &Git, index: &[Staged]) -> anyhow::Result<Option<String>>
 /// The full name of the checked out branch, `None` when HEAD is detached
 pub fn branch(git: &Git) -> anyhow::Result<Option<String>> {
     answer(git, &["symbolic-ref", "-q", "HEAD"])
-}
-
-/// The object `name` stands for, `None` when there is none
-pub fn rev(git: &Git, name: &str) -> anyhow::Result<Option<String>> {
-    answer(git, &["rev-parse", "-q", "--verify", name])
-}
-
-/// Whether `tip` is the commit `sha` or a later one
-pub fn contains(git: &Git, tip: &str, sha: &str) -> anyhow::Result<bool> {
-    let args = ["merge-base", "--is-ancestor", sha, tip];
-    Ok(answer(git, &args)?.is_some())
-}
-
-/// The line a call prints, `None` when it exits with 1, by which these calls say no
-pub(crate) fn answer(git: &Git, args: &[&str]) -> anyhow::Result<Option<String>> {
-    let out = git.out(args, Run::default())?;
-    match out.code {
-        0 => Ok(Some(line(String::from_utf8(out.stdout)?))),
-        1 => Ok(None),
-        _ => bail!(failure(&format!("git {}", args[0]), &out)),
-    }
-}
-
-/// `out`, a failed call of `command`, as one message
-pub fn failure(command: &str, out: &Out) -> String {
-    match out.stderr.trim_end() {
-        "" => format!("{command}: exited with code {}", out.code),
-        stderr => format!("{command}: {stderr}"),
-    }
-}
-
-/// One line of output without its newline
-pub fn line(mut out: String) -> String {
-    out.truncate(out.trim_end_matches('\n').len());
-    out
-}
-
-/// The records of output that ends each one with a NUL
-pub fn records(out: &[u8]) -> anyhow::Result<Vec<&str>> {
-    out.split(|&b| b == 0)
-        .filter(|record| !record.is_empty())
-        .map(|record| {
-            std::str::from_utf8(record)
-                .with_context(|| format!("{} is not UTF-8", String::from_utf8_lossy(record)))
-        })
-        .collect()
 }

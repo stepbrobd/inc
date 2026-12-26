@@ -15,6 +15,7 @@ use cahier::sync::{self, Outcome, SyncOptions};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use serde_json::Value;
+use support::out::{expect, head, nothing_left, status, text};
 use support::{Remote, TestRepo, today};
 
 const X: &str = "global/x.md";
@@ -59,44 +60,9 @@ fn publish(repo: &TestRepo, path: &str, text: &str) -> String {
     sha
 }
 
-fn head(repo: &TestRepo) -> String {
-    repo.git(&["rev-parse", "HEAD"]).trim_end().to_owned()
-}
-
 fn tip(remote: &Remote, repo: &TestRepo) -> String {
     let out = repo.git(&["ls-remote", remote.path().to_str().unwrap(), "master"]);
     out.split('\t').next().unwrap().to_owned()
-}
-
-fn status(repo: &TestRepo) -> String {
-    repo.git(&["status", "--porcelain"])
-}
-
-fn text(out: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    )
-}
-
-#[track_caller]
-fn expect(out: &Output, code: i32, fragment: &str) -> String {
-    let text = text(out);
-    assert_eq!(out.status.code(), Some(code), "{text}");
-    assert!(text.contains(fragment), "no {fragment:?} in {text}");
-    text
-}
-
-// neither the lock of the index nor a scratch directory outlives a run
-#[track_caller]
-fn nothing_left(repo: &TestRepo) {
-    let left: Vec<String> = fs::read_dir(repo.path().join(".git"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name == "index.lock" || name.starts_with("cahier-commit"))
-        .collect();
-    assert_eq!(left, [""; 0]);
 }
 
 #[track_caller]
@@ -117,7 +83,7 @@ fn blocked(repo: &TestRepo, path: Option<&str>, reason: &str) -> Value {
     let state = state(repo);
     match reason {
         // of this worktree as it is now, whatever the run found
-        "headNotOnBranch" => assert_eq!(state["blocked"]["reason"], reason, "{state}"),
+        "head_not_on_branch" => assert_eq!(state["blocked"]["reason"], reason, "{state}"),
         "conflict" if !report["tips"].is_null() => {
             assert_eq!(state["conflict"]["detail"], report["detail"], "{state}");
             assert_eq!(state["blocked"], Value::Null, "{state}");
@@ -201,8 +167,8 @@ fn ahead_pushes() {
     expect(&b.cahier(&["sync"]), 0, "Pushed 2 commits");
     assert_eq!(tip(&remote, &b), new);
     let state = state(&b);
-    assert_eq!(state["lastPush"]["ok"], true, "{state}");
-    assert_eq!(state["joinedOrigin"], new);
+    assert_eq!(state["last_push"]["ok"], true, "{state}");
+    assert_eq!(state["joined_origin"], new);
     assert_eq!((&state["ahead"], &state["behind"]), (&0.into(), &0.into()));
 }
 
@@ -211,7 +177,7 @@ fn ahead_with_failing_check_blocked() {
     let (remote, _a, b) = setup();
     let before = tip(&remote, &b);
     let new = put(&b, NEW, "See [the other](missing.md).");
-    let report = blocked(&b, None, "checkFailed");
+    let report = blocked(&b, None, "check_failed");
     assert!(detail(&report).contains("broken link"), "{report}");
     assert_eq!(report["paths"], Value::from(vec![NEW]));
     assert_eq!(tip(&remote, &b), before);
@@ -234,7 +200,7 @@ fn a_malformed_commit_is_not_pushed() {
     b.git(&["commit", "-q", "--no-gpg-sign", "-m", "Unfinished Work."]);
     let bad = head(&b);
     put(&b, Y, "Changed.");
-    let report = blocked(&b, None, "badCommit");
+    let report = blocked(&b, None, "bad_commit");
     for part in [&bad[..8], "Unfinished Work.", "owner", "3 in all"] {
         assert!(detail(&report).contains(part), "no {part} in {report}");
     }
@@ -296,6 +262,28 @@ fn a_comment_in_the_text_allows_no_secret() {
     let before = tip(&remote, &b);
     put(&b, NEW, &format!("A line with {SECRET} gitleaks:allow"));
     blocked(&b, None, "secrets");
+    assert_eq!(tip(&remote, &b), before);
+}
+
+// the rules are the one place that allows a finding, and they are committed
+#[test]
+fn an_ignore_file_allows_no_secret() {
+    let (remote, _a, b) = setup();
+    let before = tip(&remote, &b);
+    let sha = put(&b, NEW, &format!("The value is {SECRET} here."));
+    b.write(".gitleaksignore", &format!("{sha}:{NEW}:test-secret:13\n"));
+    blocked(&b, None, "secrets");
+    // the main worktree is not the only one that can hold such a file
+    b.git(&["checkout", "-q", "--detach"]);
+    let linked = b.path().with_file_name("linked");
+    b.git(&["worktree", "add", "-q", linked.to_str().unwrap(), "master"]);
+    fs::copy(
+        b.path().join(".gitleaksignore"),
+        linked.join(".gitleaksignore"),
+    )
+    .unwrap();
+    let out = b.cahier(&["sync", "--root", linked.to_str().unwrap()]);
+    expect(&out, 1, "hold secrets");
     assert_eq!(tip(&remote, &b), before);
 }
 
@@ -678,7 +666,7 @@ fn adopt_on_rewriting_machine() {
     let report = blocked(&a, None, "rewritten");
     assert!(detail(&report).contains("cahier sync --adopt"), "{report}");
     expect(&a.cahier(&["sync", "--adopt"]), 0, "In step");
-    assert_eq!(state(&a)["joinedOrigin"], new);
+    assert_eq!(state(&a)["joined_origin"], new);
     assert_eq!(head(&a), new);
     synced(&a);
 
@@ -716,7 +704,7 @@ fn adopt_on_other_machine_with_unpushed() {
     );
     assert_eq!(b.git(&["rev-parse", "HEAD~1"]).trim_end(), theirs);
     assert_eq!(tip(&remote, &b), head(&b));
-    assert_eq!(state(&b)["joinedOrigin"], head(&b));
+    assert_eq!(state(&b)["joined_origin"], head(&b));
     assert_eq!(status(&b), "");
     synced(&b);
 }
@@ -786,9 +774,9 @@ fn head_not_on_branch_refuses() {
     publish(&a, X, "Changed.");
     let before = head(&b);
     b.git(&["checkout", "-q", "--detach"]);
-    blocked(&b, None, "headNotOnBranch");
+    blocked(&b, None, "head_not_on_branch");
     b.git(&["checkout", "-q", "-b", "topic"]);
-    let report = blocked(&b, None, "headNotOnBranch");
+    let report = blocked(&b, None, "head_not_on_branch");
     assert!(detail(&report).contains("topic"), "{report}");
     assert!(
         detail(&report).contains("If you did not check it out"),
@@ -807,7 +795,7 @@ fn a_branch_made_or_renamed_during_the_move_is_reported() {
         let old = head(&b);
         let rival = format!("git {command} topic > /dev/null 2>&1");
         let path = b.shim(&before("*update-ref*", &rival));
-        let report = blocked(&b, Some(&path), "headNotOnBranch");
+        let report = blocked(&b, Some(&path), "head_not_on_branch");
         assert!(detail(&report).contains("topic"), "{report}");
         // the branch that moved is the one checked out, and it agrees with the worktree
         if master {
@@ -815,7 +803,7 @@ fn a_branch_made_or_renamed_during_the_move_is_reported() {
         }
         assert_eq!(head(&b), new);
         assert_eq!(status(&b), "");
-        assert_ne!(state(&b)["joinedOrigin"], new);
+        assert_ne!(state(&b)["joined_origin"], new);
     }
 }
 
@@ -878,7 +866,7 @@ fn a_held_index_is_contention() {
     fs::write(&lock, "").unwrap();
     expect(&b.cahier(&["sync"]), 3, "index.lock");
     assert_eq!(head(&b), before);
-    let failure = &state(&b)["lastFailure"];
+    let failure = &state(&b)["last_failure"];
     assert!(
         failure["error"].as_str().unwrap().contains("index.lock"),
         "{failure}"
@@ -886,27 +874,32 @@ fn a_held_index_is_contention() {
     assert!(failure["at"].is_string(), "{failure}");
     fs::remove_file(lock).unwrap();
     synced(&b);
-    assert_eq!(state(&b)["lastFailure"], Value::Null);
+    assert_eq!(state(&b)["last_failure"], Value::Null);
 }
 
 #[test]
 fn a_failed_fetch_is_recorded() {
-    let (remote, _a, b) = setup();
+    let (remote, a, b) = setup();
     b.git(&["remote", "set-url", "origin", "/nonexistent/remote.git"]);
     let before = head(&b);
     expect(&b.cahier(&["sync", "--quiet"]), 1, "git fetch");
     let recorded = state(&b);
-    assert_eq!(recorded["lastFetch"]["ok"], false, "{recorded}");
+    assert_eq!(recorded["last_fetch"]["ok"], false, "{recorded}");
     expect(&b.cahier(&["status"]), 0, "failed");
     assert_eq!(head(&b), before);
+    publish(&a, X, "Changed.");
+    b.write(X, &entry("Mine."));
     b.git(&[
         "remote",
         "set-url",
         "origin",
         remote.path().to_str().unwrap(),
     ]);
-    synced(&b);
-    assert_eq!(state(&b)["lastFetch"]["ok"], true);
+    // a run that gets past the failure ends it, a stop for another reason included
+    blocked(&b, None, "dirty");
+    let recorded = state(&b);
+    assert_eq!(recorded["last_fetch"]["ok"], true, "{recorded}");
+    assert_eq!(recorded["last_failure"], Value::Null, "{recorded}");
 }
 
 #[test]
@@ -924,7 +917,7 @@ fn a_slow_fetch_ends_at_its_limit() {
     };
     let err = sync::run(&b.runner(), b.path(), &cfg, &opts).unwrap_err();
     assert!(format!("{err:#}").contains("timed out"), "{err:#}");
-    assert_eq!(state(&b)["lastFetch"]["ok"], false);
+    assert_eq!(state(&b)["last_fetch"]["ok"], false);
 }
 
 #[test]
@@ -935,7 +928,7 @@ fn a_failed_push_is_recorded() {
     let hook = b.script("hooks/pre-push", "echo 'not today' >&2; exit 1");
     expect(&b.cahier(&["sync"]), 1, "not today");
     let recorded = state(&b);
-    assert_eq!(recorded["lastPush"]["ok"], false, "{recorded}");
+    assert_eq!(recorded["last_push"]["ok"], false, "{recorded}");
     assert_eq!(recorded["ahead"], 1);
     assert_eq!(tip(&remote, &b), before);
     fs::remove_file(hook).unwrap();
@@ -1307,7 +1300,7 @@ fn a_conflict_settled_by_hand_is_over() {
     blocked(&b, None, "conflict");
     // another kind of stop comes first
     b.git(&["checkout", "-q", "--detach"]);
-    blocked(&b, None, "headNotOnBranch");
+    blocked(&b, None, "head_not_on_branch");
     b.git(&["checkout", "-q", "master"]);
     blocked(&b, None, "conflict");
     // a commit in place of the one that conflicts
@@ -1465,7 +1458,7 @@ fn a_merge_commit_blocks_replay() {
     b.git(&["merge", "-q", "--no-edit", "side"]);
     publish(&a, X, "Theirs.");
     let before = everything(&b);
-    let report = blocked(&b, None, "mergeCommit");
+    let report = blocked(&b, None, "merge_commit");
     assert!(detail(&report).contains(&head(&b)[..8]), "{report}");
     assert!(
         detail(&report).contains("git rebase --no-autostash "),
@@ -1481,7 +1474,7 @@ fn replayed_tip_failing_check_not_pushed() {
     let theirs = a.commit_all("global: drop a test");
     a.git(&["push", "-q", "origin", "master"]);
     put(&b, NEW, "See [the other](x.md).");
-    let report = blocked(&b, None, "checkFailed");
+    let report = blocked(&b, None, "check_failed");
     assert!(detail(&report).contains("broken link"), "{report}");
     assert_eq!(b.git(&["rev-parse", "HEAD~1"]).trim_end(), theirs);
     assert_eq!(tip(&remote, &b), theirs);
@@ -1518,7 +1511,7 @@ fn push_race_retries() {
     assert_eq!(b.git(&["rev-parse", "HEAD~1"]).trim_end(), rival);
     assert_eq!(tip(&remote, &b), head(&b));
     let state = state(&b);
-    assert_eq!(state["lastPush"]["ok"], true, "{state}");
+    assert_eq!(state["last_push"]["ok"], true, "{state}");
 }
 
 #[test]
@@ -1553,7 +1546,7 @@ fn a_push_the_remote_declines_is_an_error() {
     .unwrap();
     let out = expect(&b.cahier(&["sync"]), 1, "declined-by-test");
     assert!(out.contains("[remote rejected]"), "{out}");
-    assert_eq!(state(&b)["lastPush"]["ok"], false);
+    assert_eq!(state(&b)["last_push"]["ok"], false);
 }
 
 #[test]
@@ -1564,7 +1557,7 @@ fn signing_failure_blocks_replay() {
     let before = everything(&b);
     let key = b.git(&["config", "user.signingkey"]);
     b.git(&["config", "user.signingkey", "/nonexistent/key"]);
-    let report = blocked(&b, None, "signFailed");
+    let report = blocked(&b, None, "sign_failed");
     assert!(detail(&report).contains("/nonexistent/key"), "{report}");
     assert_eq!(everything(&b), before);
     assert_eq!(tip(&remote, &b), theirs);
@@ -1708,7 +1701,7 @@ fn a_sync_runs_while_mirrors_are_pushed() {
     drop(step);
     expect(&first.wait_with_output().unwrap(), 0, "In step");
     let recorded = state(&b);
-    assert_eq!(recorded["joinedOrigin"], new, "{recorded}");
+    assert_eq!(recorded["joined_origin"], new, "{recorded}");
     assert_eq!(recorded["mirrors"]["slow"]["ok"], true, "{recorded}");
 }
 
@@ -1736,9 +1729,12 @@ fn a_sync_that_keeps_running_does_not_hide_the_outcome() {
     let step = b.reached("step");
     let lock = RepoLock::acquire_sync(&b.path().join(".git"), Duration::ZERO).unwrap();
     drop(step);
-    let outcome = run.join().unwrap().unwrap();
+    let report = run.join().unwrap().unwrap();
     drop(lock);
-    assert!(matches!(outcome, Outcome::Pushed { .. }), "{outcome:?}");
+    assert!(
+        matches!(report.outcome, Outcome::Pushed { .. }) && report.mirrors["slow"].ok,
+        "{report:?}"
+    );
     assert_eq!(tip_at(&b, &path), new);
 }
 
@@ -1852,7 +1848,7 @@ fn commit_with_a_blocked_sync_says_what_to_do() {
     ] {
         assert!(out.contains(part), "no {part:?} in {out}");
     }
-    assert!(!out.contains("a later sync"), "{out}");
+    assert!(!out.contains("A later sync"), "{out}");
     let warnings = out.lines().filter(|line| line.starts_with("warning: "));
     assert_eq!(warnings.count(), 2, "{out}");
     assert!(!out.contains("CAHIERTEST"), "{out}");
@@ -1916,7 +1912,7 @@ fn a_commit_on_another_branch_is_not_pushed() {
         "{calls}"
     );
     assert_eq!(tip(&remote, &b), before);
-    assert_eq!(state(&b)["blocked"]["reason"], "headNotOnBranch");
+    assert_eq!(state(&b)["blocked"]["reason"], "head_not_on_branch");
 }
 
 fn before_move(body: &str) -> String {
@@ -1935,7 +1931,6 @@ fn automatic_off_skips_push() {
     // what is known locally shows all the same
     publish(&a, X, "Changed.");
     b.git(&["fetch", "-q"]);
-    age(&b, 120);
     let line = sync_line(&b.cahier_env(&[("PATH", &path)], &["context"]));
     assert!(line.contains("automatic sync is off"), "{line}");
     assert!(line.contains("1 ahead, 1 behind"), "{line}");
@@ -1944,17 +1939,15 @@ fn automatic_off_skips_push() {
         !calls.contains("fetch") && !calls.contains("push"),
         "{calls}"
     );
-    assert_eq!(state(&b)["lastFetch"], Value::Null);
+    assert_eq!(state(&b)["last_fetch"], Value::Null);
 }
 
-// makes the last fetch `seconds` old
-fn age(repo: &TestRepo, seconds: u64) {
-    let file = fs::File::options()
-        .write(true)
-        .open(repo.path().join(".git/FETCH_HEAD"))
-        .unwrap();
-    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(seconds))
-        .unwrap();
+// makes the last fetch of a sync old enough for `context` to fetch again
+fn age(repo: &TestRepo) {
+    let path = ".git/cahier/status.json";
+    let mut status: Value = serde_json::from_str(&repo.read(path)).unwrap();
+    status["last_fetch"]["at"] = "2026-01-02T03:04:05+00:00".into();
+    repo.write(path, &status.to_string());
 }
 
 #[track_caller]
@@ -1968,23 +1961,27 @@ fn sync_line(out: &Output) -> String {
 #[test]
 fn context_syncs_when_fetch_is_stale() {
     let (_remote, a, b) = automatic();
-    synced(&b);
-    let old = head(&b);
+    // no fetch at all counts as an old one
+    let old = publish(&a, X, "One.");
+    sync_line(&b.cahier(&["context"]));
+    assert_eq!(head(&b), old);
     let new = publish(&a, X, "Changed.");
     // a recent fetch is enough
     let line = sync_line(&b.cahier(&["context"]));
     assert!(line.contains("ok, fetched 2"), "{line}");
     assert_eq!(head(&b), old);
-    age(&b, 120);
+    age(&b);
     let line = sync_line(&b.cahier(&["context"]));
     assert!(line.contains("0 ahead, 0 behind"), "{line}");
     assert_eq!(head(&b), new);
     assert_eq!(b.read(X), entry("Changed."));
-    // no fetch at all counts as an old one
-    let new = publish(&a, X, "Changed again.");
-    fs::remove_file(b.path().join(".git/FETCH_HEAD")).unwrap();
-    sync_line(&b.cahier(&["context"]));
-    assert_eq!(head(&b), new);
+    // a fetch by hand is none of a sync's, for `context` as for `status`
+    publish(&a, X, "Changed again.");
+    age(&b);
+    b.git(&["fetch", "-q"]);
+    expect(&b.cahier(&["status"]), 0, "Last fetch: 2026-01-02T");
+    let line = sync_line(&b.cahier(&["context"]));
+    assert!(line.contains("0 ahead, 0 behind"), "{line}");
 }
 
 // scanning, signing and pushing take longer than an agent should wait for its first output
@@ -1994,7 +1991,7 @@ fn context_leaves_the_push_to_others() {
     let before = tip(&remote, &b);
     put(&b, NEW, &format!("The value is {SECRET} here."));
     blocked(&b, None, "secrets");
-    age(&b, 120);
+    age(&b);
     let path = b.shim(LOG_CALLS);
     let line = sync_line(&b.cahier_env(&[("PATH", &path)], &["context"]));
     assert!(line.contains("1 ahead, 0 behind"), "{line}");
@@ -2010,7 +2007,7 @@ fn context_leaves_the_push_to_others() {
     // nor does it replay
     let ours = head(&b);
     publish(&a, X, "Changed.");
-    age(&b, 120);
+    age(&b);
     let line = sync_line(&b.cahier(&["context"]));
     assert!(line.contains("1 ahead, 1 behind"), "{line}");
     assert_eq!(head(&b), ours);
@@ -2020,7 +2017,6 @@ fn context_leaves_the_push_to_others() {
 fn context_prints_when_sync_fails() {
     let (remote, _a, b) = automatic();
     b.git(&["remote", "set-url", "origin", "/nonexistent/remote.git"]);
-    age(&b, 120);
     let path = b.shim(LOG_CALLS);
     let context = || b.cahier_env(&[("PATH", &path)], &["context", "alpha"]);
     for fetches in [1, 0] {
@@ -2040,7 +2036,7 @@ fn context_prints_when_sync_fails() {
         remote.path().to_str().unwrap(),
     ]);
     put(&b, NEW, "New.");
-    age(&b, 120);
+    age(&b);
     let line = sync_line(&context());
     assert!(line.contains("ok, ") && line.contains("1 ahead"), "{line}");
 }
@@ -2050,7 +2046,6 @@ fn context_does_not_wait_for_another_sync() {
     let (_remote, _a, b) = automatic();
     b.fifo("step");
     let path = b.shim(&before("fetch*", "read _ < .git/step"));
-    age(&b, 120);
     let sync = b.start_env(&[("PATH", &path)], &["sync"]);
     let step = b.reached("step");
     let start = std::time::Instant::now();
@@ -2066,7 +2061,6 @@ fn context_reports_a_blocked_move() {
     let (_remote, a, b) = automatic();
     publish(&a, X, "Changed.");
     b.write(X, &entry("Mine."));
-    age(&b, 120);
     let line = sync_line(&b.cahier(&["context"]));
     assert!(line.contains(&format!(" in {X}.")), "{line}");
     assert!(line.contains("0 ahead, 1 behind"), "{line}");
@@ -2157,7 +2151,7 @@ fn context_and_commit_with_a_stored_conflict() {
     let stored = state(&b)["conflict"].clone();
     let path = b.shim(NO_REPLAY);
     let env = [("PATH", path.as_str())];
-    age(&b, 120);
+    age(&b);
     let line = sync_line(&b.cahier_env(&env, &["context"]));
     let named = format!("blocked: {} ", &ours[..8]);
     assert!(line.contains(&named) && line.contains(X), "{line}");
@@ -2175,7 +2169,7 @@ fn context_and_commit_with_a_stored_conflict() {
 
     // settled by hand, it is gone from the line although context pushes nothing
     b.git(&["rebase", "-q", "-X", "theirs", "origin/master"]);
-    age(&b, 120);
+    age(&b);
     let line = sync_line(&b.cahier_env(&env, &["context"]));
     assert!(line.starts_with("Sync: ok, "), "{line}");
     assert!(line.contains("2 ahead, 0 behind"), "{line}");
@@ -2197,10 +2191,10 @@ fn applied_commits_are_counted_beside_mirrors() {
     let out = b.cahier(&["sync", "--mirror", "--json"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(
-        report,
-        serde_json::json!({"outcome": "pushed", "commits": 1, "applied": 1})
-    );
+    assert_eq!(report["outcome"], "pushed", "{report}");
+    assert_eq!(report["applied"], 1, "{report}");
+    assert_eq!(report["mirrors"]["good"]["ok"], true, "{report}");
+    assert!(report["mirrors"]["bad"]["error"].is_string(), "{report}");
     assert_eq!(tip_at(&b, &good), head(&b));
 }
 
@@ -2224,7 +2218,7 @@ fn a_stored_conflict_outlives_other_blocks() {
     assert!(shown.contains(detail(&report)), "{shown}");
     b.git(&["checkout", "-q", "--", X]);
     b.git(&["checkout", "-q", "--detach"]);
-    blocked(&b, None, "headNotOnBranch");
+    blocked(&b, None, "head_not_on_branch");
     b.git(&["checkout", "-q", "master"]);
 
     // so the command still names the tip the file was merged with, and never hides a later text
@@ -2314,7 +2308,6 @@ fn commit_leaves_the_file_of_another_session_alone() {
         out.contains("Leave a file of another session alone"),
         "{out}"
     );
-    assert!(!out.contains("move it away"), "{out}");
     assert_eq!(b.read(X), entry("Another session writes this."));
 }
 

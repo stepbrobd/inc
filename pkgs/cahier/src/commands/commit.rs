@@ -51,8 +51,13 @@ fn print_text(result: &CommitResult) -> anyhow::Result<()> {
     for fix in &result.fixed {
         emit(&format!("fixed: {fix}\n"))?;
     }
+    let did = if result.dry_run {
+        "would reformat"
+    } else {
+        "reformatted"
+    };
     for path in &result.reformatted {
-        emit(&format!("reformatted: {path}\n"))?;
+        emit(&format!("{did}: {path}\n"))?;
     }
     for warning in &result.warnings {
         eprintln!("warning: {warning}");

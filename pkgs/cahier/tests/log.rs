@@ -2,9 +2,8 @@
 
 mod support;
 
-use std::process::Output;
-
 use serde_json::{Value, json};
+use support::out::{expect, stdout};
 use support::{Remote, TestRepo};
 
 const TEST: &str = "projects/alpha/log_test.md";
@@ -24,19 +23,6 @@ fn entry(author: &str, text: &str) -> String {
     format!(
         "---\ntitle: A test entry\nkind: fact\nproject: alpha\ntags: [test]\nauthors:\n  - {author}\ncreated: 2026-01-02\nupdated: 2026-01-02\n---\n\n{text}\n"
     )
-}
-
-fn stdout(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-// both streams, since a test looks for a fragment in either
-#[track_caller]
-fn expect(out: &Output, code: i32, fragment: &str) -> String {
-    let text = format!("{}{}", stdout(out), String::from_utf8_lossy(&out.stderr));
-    assert_eq!(out.status.code(), Some(code), "{text}");
-    assert!(text.contains(fragment), "no {fragment:?} in {text}");
-    text
 }
 
 // the line that names a commit in the text output

@@ -1,21 +1,19 @@
 //! Sync as `commit` and `context` start it, whose own work does not depend on how it ends
 
-use std::fs;
 use std::path::Path;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-use chrono::{DateTime, Local};
+use chrono::{Local, TimeDelta};
 use serde::Serialize;
 
-use super::state::{BlockReason, Status};
-use super::{Outcome, Refs, SyncOptions, counts, run};
+use super::state::Status;
+use super::{Outcome, Refs, SyncOptions, counts, off_branch, run};
 use crate::cli::cahier;
 use crate::config::Config;
-use crate::git::{BATCH_LIMIT, Git};
-use crate::head::{contains, rev};
+use crate::git::{BATCH_LIMIT, Git, contains, rev};
 
 /// Age from which `context` fetches again
-const STALE: Duration = Duration::from_secs(60);
+const STALE: TimeDelta = TimeDelta::seconds(60);
 
 /// Limit of the fetch of `context`
 const FETCH_LIMIT: Duration = Duration::from_secs(10);
@@ -89,7 +87,7 @@ fn try_push(git: &Git, root: &Path, cfg: &Config, sha: &str) -> anyhow::Result<P
         checked: rev(git, &format!("{sha}^{{tree}}"))?,
         ..SyncOptions::default()
     };
-    let mut push = match run(git, root, cfg, &opts) {
+    let mut push = match run(git, root, cfg, &opts).map(|report| report.outcome) {
         Ok(Outcome::Blocked(stop)) => Push {
             blocked: Some(stop.detail),
             note: Some(format!("{STAYS} It is pushed once this is solved")),
@@ -131,21 +129,20 @@ pub fn line(git: &Git, root: &Path, cfg: &Config) -> String {
 fn describe(git: &Git, root: &Path, cfg: &Config) -> anyhow::Result<String> {
     let mut parts = Vec::new();
     let mut failed = None;
-    if !cfg.sync.automatic {
+    // of this worktree, while the state belongs to all of them
+    if let Some(stop) = off_branch(git, cfg)? {
+        parts.push(format!("blocked: {}", brief(&stop.detail)));
+    } else if !cfg.sync.automatic {
         parts.push("automatic sync is off".to_owned());
-    } else if stale(git)? {
+    } else if stale(&Status::load(git)?)? {
         let opts = SyncOptions {
             network_timeout: FETCH_LIMIT,
             pull: true,
             ..SyncOptions::default()
         };
-        failed = match run(git, root, cfg, &opts) {
+        failed = match run(git, root, cfg, &opts).map(|report| report.outcome) {
             Ok(Outcome::Running) => Some("another sync is running".to_owned()),
             Ok(Outcome::Busy { detail }) => Some(detail),
-            // not in the state, since it is about this worktree
-            Ok(Outcome::Blocked(stop)) if stop.reason == BlockReason::HeadNotOnBranch => {
-                Some(format!("blocked: {}", stop.detail))
-            }
             Ok(_) => None,
             Err(err) => Some(format!("failed: {err:#}")),
         };
@@ -160,9 +157,8 @@ fn describe(git: &Git, root: &Path, cfg: &Config) -> anyhow::Result<String> {
     if parts.is_empty() {
         parts.push("ok".to_owned());
     }
-    let time = |at| DateTime::<Local>::from(at).format("%Y-%m-%d %H:%M");
-    parts.push(match fetched(git)? {
-        Some(at) => format!("fetched {}", time(at)),
+    parts.push(match &status.last_fetch {
+        Some(fetch) => format!("fetched {}", fetch.time()?.format("%Y-%m-%d %H:%M")),
         None => "fetched never".to_owned(),
     });
     parts.push(match counts(git, cfg)? {
@@ -178,16 +174,13 @@ fn describe(git: &Git, root: &Path, cfg: &Config) -> anyhow::Result<String> {
     Ok(parts.join(", "))
 }
 
-// when git last fetched or tried to, `None` before the first time
-fn fetched(git: &Git) -> anyhow::Result<Option<SystemTime>> {
-    let file = fs::metadata(git.git_dir()?.join("FETCH_HEAD"));
-    Ok(file.and_then(|file| file.modified()).ok())
-}
-
 // a fetch that failed counts too, so that the sessions starting while the remote is away do not all wait for it
-fn stale(git: &Git) -> anyhow::Result<bool> {
-    let recent = |at: SystemTime| at.elapsed().is_ok_and(|age| age <= STALE);
-    Ok(!fetched(git)?.is_some_and(recent))
+fn stale(status: &Status) -> anyhow::Result<bool> {
+    let Some(fetch) = &status.last_fetch else {
+        return Ok(true);
+    };
+    let age = Local::now().signed_duration_since(fetch.time()?);
+    Ok(age < TimeDelta::zero() || age > STALE)
 }
 
 // `text` on one line, cut past `DETAIL` characters

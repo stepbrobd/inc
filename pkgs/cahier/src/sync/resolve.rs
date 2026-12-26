@@ -9,8 +9,7 @@ use anyhow::{Context, bail};
 use chrono::NaiveDate;
 
 use crate::entry::frontmatter::{self, FENCE, Value};
-use crate::git::{Git, Run};
-use crate::head::{failure, line};
+use crate::git::{Git, Run, failure, line};
 
 /// The names of the three versions of a file, in the order used throughout
 const VERSIONS: [&str; 3] = ["base", "origin", "local"];

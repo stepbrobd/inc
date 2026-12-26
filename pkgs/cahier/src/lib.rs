@@ -22,6 +22,7 @@ pub mod index;
 pub mod lock;
 pub mod message;
 pub mod problem;
+mod process;
 pub mod prose;
 pub mod render;
 pub mod search;

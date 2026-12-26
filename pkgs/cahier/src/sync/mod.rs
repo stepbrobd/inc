@@ -4,30 +4,27 @@
 //! for a network. Everything else works on fixed commit ids, and a commit that lands meanwhile is found by the
 //! comparison with HEAD that starts each move.
 
+mod advance;
 pub mod auto;
+mod push;
 pub mod replay;
 pub mod resolve;
 mod secrets;
 pub mod state;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context, anyhow, bail, ensure};
+use anyhow::{Context, bail, ensure};
 use serde::Serialize;
 
 use crate::cli::cahier;
 use crate::config::Config;
-use crate::entry;
-use crate::git::{BATCH_LIMIT, Git, Run};
-use crate::head::{
-    Guard, Moved, answer, branch, contains, failure, records, rev, staged, unfinished,
-};
-use crate::history::{Depth, check_range};
+use crate::git::{BATCH_LIMIT, Git, Run, answer, contains, failure, rev};
+use crate::head::branch;
 use crate::lock::{LockError, RepoLock};
-use crate::problem::Level;
-use crate::snapshot::Snapshot;
 use replay::Takes;
 use state::{BlockReason, Blocked, Stamp, Status};
 
@@ -39,9 +36,6 @@ const MOVES: usize = 4;
 
 /// Pushes tried while other machines push first
 const PUSHES: usize = 3;
-
-/// Limit of the calls that write the worktree, since one that is killed leaves part of the files written
-const WORKTREE_LIMIT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Default)]
 pub struct SyncOptions {
@@ -62,8 +56,18 @@ pub struct SyncOptions {
 }
 
 /// What [`run`] did
+#[derive(Debug, Serialize)]
+pub struct Report {
+    #[serde(flatten)]
+    pub outcome: Outcome,
+    /// The push to each mirror, empty when they were not asked for or had no turn
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub mirrors: BTreeMap<String, Stamp>,
+}
+
+/// How the branch and the remote's came together
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "outcome", rename_all = "camelCase")]
+#[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Outcome {
     InStep,
     /// The branch and the worktree went forward to the remote's tip
@@ -73,13 +77,13 @@ pub enum Outcome {
         /// Local commits left out because the remote has their change
         applied: usize,
         /// The local tip before the remote's history was adopted
-        #[serde(rename = "oldTip", skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         old_tip: Option<String>,
     },
     Pushed {
         commits: usize,
         applied: usize,
-        #[serde(rename = "oldTip", skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         old_tip: Option<String>,
     },
     /// Local commits are left to a run that is not limited to [`SyncOptions::pull`]
@@ -124,9 +128,9 @@ impl Refs {
 ///
 /// The state is stored after every run that got the lock. An `Err` is a failed call, one to the remote among them.
 ///
-/// The mirrors follow once the branch and the remote are in step. A mirror that fails has its stamp in the state and
-/// changes nothing about the outcome.
-pub fn run(git: &Git, root: &Path, cfg: &Config, opts: &SyncOptions) -> anyhow::Result<Outcome> {
+/// The mirrors follow once the branch and the remote are in step. A mirror that fails changes nothing about the
+/// outcome.
+pub fn run(git: &Git, root: &Path, cfg: &Config, opts: &SyncOptions) -> anyhow::Result<Report> {
     let git = &git.clone().limit(BATCH_LIMIT);
     let run = Sync {
         git,
@@ -141,10 +145,12 @@ pub fn run(git: &Git, root: &Path, cfg: &Config, opts: &SyncOptions) -> anyhow::
         outcome,
         Outcome::InStep | Outcome::Moved { .. } | Outcome::Pushed { .. }
     );
-    if opts.mirror && in_step {
-        run.mirrors()?;
-    }
-    Ok(outcome)
+    let mirrors = if opts.mirror && in_step {
+        run.mirrors()?
+    } else {
+        BTreeMap::new()
+    };
+    Ok(Report { outcome, mirrors })
 }
 
 /// Commits that the remote lacks and that the local branch lacks as of the last fetch, `None` before the first
@@ -199,6 +205,34 @@ struct Sync<'a> {
     opts: &'a SyncOptions,
 }
 
+/// The error that ends a run early with an outcome, raised at any depth and caught in [`Sync::origin`]
+#[derive(Debug)]
+struct Stop(Outcome);
+
+impl Stop {
+    fn blocked(reason: BlockReason, detail: String, paths: Vec<String>) -> anyhow::Error {
+        Blocked::now(reason, detail, paths).into()
+    }
+
+    fn busy(detail: String) -> anyhow::Error {
+        Stop(Outcome::Busy { detail }).into()
+    }
+}
+
+impl From<Blocked> for anyhow::Error {
+    fn from(stop: Blocked) -> anyhow::Error {
+        anyhow::Error::new(Stop(Outcome::Blocked(stop)))
+    }
+}
+
+impl fmt::Display for Stop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "The sync stops: {:?}", self.0)
+    }
+}
+
+impl std::error::Error for Stop {}
+
 /// How a try with one tip of the remote ended
 enum Step {
     Done(Outcome),
@@ -216,18 +250,6 @@ struct Progress {
     old_tip: Option<String>,
 }
 
-/// How a move of the branch ended
-enum Move {
-    Done,
-    /// HEAD was not where the move starts, and nothing changed
-    Elsewhere,
-    Stopped(Outcome),
-}
-
-fn blocked(reason: BlockReason, detail: String, paths: Vec<String>) -> Outcome {
-    Outcome::Blocked(Blocked::now(reason, detail, paths))
-}
-
 impl Sync<'_> {
     // one run with the remote, with its result in the state
     fn origin(&self) -> anyhow::Result<Outcome> {
@@ -235,7 +257,9 @@ impl Sync<'_> {
             return Ok(Outcome::Running);
         };
         let mut status = Status::load(self.git)?;
-        let outcome = self.steps(&mut status);
+        let outcome = self
+            .steps(&mut status)
+            .or_else(|err| err.downcast::<Stop>().map(|Stop(outcome)| outcome));
         // a failed run decided nothing, so an earlier block stands
         match &outcome {
             // the run got past whatever stopped or failed before
@@ -245,7 +269,9 @@ impl Sync<'_> {
             }
             // of this worktree alone, while the state belongs to all of them
             Ok(Outcome::Blocked(stop)) if stop.reason == BlockReason::HeadNotOnBranch => {}
-            Ok(Outcome::Blocked(stop)) => status.blocked = Some(stop.clone()),
+            Ok(Outcome::Blocked(stop)) => {
+                (status.blocked, status.last_failure) = (Some(stop.clone()), None);
+            }
             Ok(Outcome::Running) => {}
             Ok(Outcome::Busy { detail }) => {
                 status.last_failure = Some(Stamp::now(Some(detail.clone())));
@@ -268,12 +294,12 @@ impl Sync<'_> {
     }
 
     // pushes the tip the remote has to the mirrors that lack it, without the lock, since one may be slow
-    fn mirrors(&self) -> anyhow::Result<()> {
+    fn mirrors(&self) -> anyhow::Result<BTreeMap<String, Stamp>> {
+        let mut stamps = BTreeMap::new();
         let Some(tip) = Status::load(self.git)?.joined_origin else {
-            return Ok(());
+            return Ok(stamps);
         };
         let names = self.git.ok(&["remote"])?;
-        let mut stamps = BTreeMap::new();
         for name in names.lines().filter(|name| *name != self.cfg.sync.remote) {
             let tracking = format!("refs/remotes/{name}/{}", self.cfg.sync.branch);
             let pushed = match rev(self.git, &tracking)? {
@@ -285,16 +311,17 @@ impl Sync<'_> {
         // the mirrors have what they got, and the next run finds out again
         let Some(_lock) = lock(self.git, self.opts.lock_wait)? else {
             eprintln!("The results of the mirrors are not stored, another sync is running");
-            return Ok(());
+            return Ok(stamps);
         };
         let mut status = Status::load(self.git)?;
-        status.mirrors = stamps;
-        status.save(self.git)
+        status.mirrors = stamps.clone();
+        status.save(self.git)?;
+        Ok(stamps)
     }
 
     fn steps(&self, status: &mut Status) -> anyhow::Result<Outcome> {
         if let Some(stop) = off_branch(self.git, self.cfg)? {
-            return Ok(Outcome::Blocked(stop));
+            return Err(stop.into());
         }
         let mut progress = Progress {
             takes: self.opts.takes.clone(),
@@ -314,21 +341,23 @@ impl Sync<'_> {
                 _ if push == PUSHES => break,
                 _ => {}
             }
-            match self.settle(&theirs, status, &mut progress)? {
-                Step::Done(Outcome::Blocked(mut stop)) => {
-                    let again = matches!(stop.reason, BlockReason::Dirty | BlockReason::SignFailed);
-                    if again && progress.takes.is_some() {
+            match self.settle(&theirs, status, &mut progress) {
+                Ok(Step::Done(outcome)) => return Ok(outcome),
+                Ok(Step::Refused(err)) => refused = Some((theirs, err)),
+                Err(mut err) => {
+                    if progress.takes.is_some()
+                        && let Some(Stop(Outcome::Blocked(stop))) = err.downcast_mut()
+                        && matches!(stop.reason, BlockReason::Dirty | BlockReason::SignFailed)
+                    {
                         stop.detail.push_str(". Then run the same command again");
                     }
-                    return Ok(Outcome::Blocked(stop));
+                    return Err(err);
                 }
-                Step::Done(outcome) => return Ok(outcome),
-                Step::Refused(err) => refused = Some((theirs, err)),
             }
         }
-        Ok(Outcome::Busy {
-            detail: format!("Other machines pushed first {PUSHES} times, try again"),
-        })
+        Err(Stop::busy(format!(
+            "Other machines pushed first {PUSHES} times, try again"
+        )))
     }
 
     // counts what git pull or another plain git command brought since the last run as shared, so that a rewrite of it
@@ -357,13 +386,10 @@ impl Sync<'_> {
             if progress.takes.is_none()
                 && let Some(stop) = self.standing(&ours, theirs, status)?
             {
-                return Ok(Step::Done(Outcome::Blocked(stop)));
+                return Err(stop.into());
             }
             // the last shared tip, when the commits up to it are left behind
-            let left = match self.rewritten(&ours, theirs, status)? {
-                Ok(left) => left,
-                Err(stop) => return Ok(Step::Done(stop)),
-            };
+            let left = self.rewritten(&ours, theirs, status)?;
             let (target, takes) = match &progress.takes {
                 Some(takes) => (self.target(theirs, &takes.onto)?, &takes.files[..]),
                 None => (theirs.to_owned(), &[][..]),
@@ -389,19 +415,14 @@ impl Sync<'_> {
             } else if self.opts.pull {
                 return Ok(Step::Done(Outcome::Unpushed));
             } else {
-                match self.replay(&ours, &target, left.as_deref(), takes)? {
-                    Ok(replayed) => replayed,
-                    Err(stop) => return Ok(Step::Done(Outcome::Blocked(stop))),
-                }
+                self.replay(&ours, &target, left.as_deref(), takes)?
             };
             let reflog = match behind {
                 true => "cahier sync: fast-forward".to_owned(),
                 false => format!("cahier sync: replay, {applied} already applied"),
             };
-            match self.move_to(&ours, &new, &reflog)? {
-                Move::Done => {}
-                Move::Elsewhere => continue,
-                Move::Stopped(outcome) => return Ok(Step::Done(outcome)),
+            if !self.move_to(&ours, &new, &reflog)? {
+                continue;
             }
             status.joined_origin = Some(target.clone());
             if !behind {
@@ -425,9 +446,9 @@ impl Sync<'_> {
                 return self.push(theirs, &new, status, progress);
             }
         }
-        Ok(Step::Done(Outcome::Busy {
-            detail: format!("The branch moved {MOVES} times during the sync, try again"),
-        }))
+        Err(Stop::busy(format!(
+            "The branch moved {MOVES} times during the sync, try again"
+        )))
     }
 
     // the conflict an earlier run found, as long as `ours` and `theirs` still have it, and forgotten after that
@@ -479,14 +500,14 @@ impl Sync<'_> {
         rev(self.git, name)?.with_context(|| format!("{name} has no commit"))
     }
 
-    // the stop when one of the two tips does not descend from the last one they shared, which is returned instead when
-    // the remote's history is adopted and the local branch still has the old one
+    // stops when one of the two tips does not descend from the last one they shared, which is returned instead when the
+    // remote's history is adopted and the local branch still has the old one
     fn rewritten(
         &self,
         ours: &str,
         theirs: &str,
         status: &mut Status,
-    ) -> anyhow::Result<Result<Option<String>, Outcome>> {
+    ) -> anyhow::Result<Option<String>> {
         if status.joined_origin.is_none() {
             status.joined_origin = answer(self.git, &["merge-base", ours, theirs])?;
         }
@@ -505,7 +526,7 @@ impl Sync<'_> {
                     contains(self.git, ours, joined)?,
                     contains(self.git, theirs, joined)?,
                 ) {
-                    (true, true) => return Ok(Ok(None)),
+                    (true, true) => return Ok(None),
                     // commits were dropped and none was made, so nothing is lost by going back
                     (false, true) if contains(self.git, joined, ours)? => (
                         "the local branch",
@@ -517,7 +538,7 @@ impl Sync<'_> {
                             "Run git reset --soft {joined}, commit only your own change, since whatever else differs would undo commits of others, and sync again"
                         ),
                     ),
-                    (true, false) if self.opts.adopt => return Ok(Ok(Some(joined.clone()))),
+                    (true, false) if self.opts.adopt => return Ok(Some(joined.clone())),
                     (true, false) => ("the remote", adopt),
                     // the rewrite is on both sides already
                     (false, false)
@@ -525,7 +546,7 @@ impl Sync<'_> {
                             || contains(self.git, theirs, ours)? =>
                     {
                         if self.opts.adopt {
-                            return Ok(Ok(None));
+                            return Ok(None);
                         }
                         ("each of them", adopt)
                     }
@@ -548,188 +569,7 @@ impl Sync<'_> {
             self.refs.tracking,
             short(theirs)
         );
-        Ok(Err(blocked(BlockReason::Rewritten, detail, Vec::new())))
-    }
-
-    // pushes `ours`, which contains `theirs`, once it passes
-    fn push(
-        &self,
-        theirs: &str,
-        ours: &str,
-        status: &mut Status,
-        progress: &mut Progress,
-    ) -> anyhow::Result<Step> {
-        // first, since the errors of the check quote the entries
-        if let Some(found) = secrets::scan(self.git, self.root, theirs, ours)? {
-            return Ok(Step::Done(Outcome::Blocked(found)));
-        }
-        if let Some(stop) = self.malformed(theirs, ours)? {
-            return Ok(Step::Done(stop));
-        }
-        let tree = rev(self.git, &format!("{ours}^{{tree}}"))?;
-        if (tree.is_none() || tree != self.opts.checked)
-            && let Some(stop) = self.check(ours)?
-        {
-            return Ok(Step::Done(stop));
-        }
-        let (pushed, refused) = self.send(&self.cfg.sync.remote, ours)?;
-        status.last_push = Some(stamp(&pushed));
-        match pushed {
-            Err(err) if refused => return Ok(Step::Refused(err)),
-            pushed => pushed?,
-        }
-        status.joined_origin = Some(ours.to_owned());
-        let range = format!("{theirs}..{ours}");
-        let commits = self.git.ok(&["rev-list", "--count", &range])?;
-        Ok(Step::Done(Outcome::Pushed {
-            commits: commits.trim_end().parse()?,
-            applied: progress.applied,
-            old_tip: progress.old_tip.take(),
-        }))
-    }
-
-    // pushes `tip` to the branch at `remote`, and tells beside an error whether the branch was refused
-    fn send(&self, remote: &str, tip: &str) -> anyhow::Result<(anyhow::Result<()>, bool)> {
-        let refspec = format!("{tip}:{}", self.refs.local);
-        // the hint of git names commands that are not for here, and a tag would leave without a scan
-        let args = [
-            &["-c", "advice.pushUpdateRejected=false"][..],
-            &["push", "--quiet", "--porcelain", "--no-follow-tags"],
-            &[remote, &refspec],
-        ]
-        .concat();
-        let out = self.net.out(&args, Run::default())?;
-        // the line of a branch the remote or git itself refused, which is not among the errors
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let refused = stdout.lines().find(|line| line.starts_with('!'));
-        let pushed = match out.code {
-            0 => Ok(()),
-            _ => {
-                let why = refused.unwrap_or_default().replace('\t', " ");
-                let message = format!("{}\n{why}", failure("git push", &out));
-                Err(anyhow!(message.trim_end().to_owned()))
-            }
-        };
-        Ok((pushed, refused.is_some()))
-    }
-
-    // the stop when a commit of `theirs..ours` has an error, since what is pushed is not rewritten
-    fn malformed(&self, theirs: &str, ours: &str) -> anyhow::Result<Option<Outcome>> {
-        // a scope can name too much once the remote has a part of the change, which no session can repair on top
-        let range = format!("{theirs}..{ours}");
-        let commits = check_range(self.git, &range, Depth::Commit, self.cfg)?;
-        let errors: Vec<String> = commits
-            .iter()
-            .filter_map(|commit| {
-                let mut problems = commit.problems.iter();
-                let error = problems.find(|problem| problem.level == Level::Error)?;
-                Some(format!(
-                    "{} ({}): {error}",
-                    short(&commit.sha),
-                    commit.subject
-                ))
-            })
-            .collect();
-        let Some(first) = errors.first() else {
-            return Ok(None);
-        };
-        let detail = format!(
-            "{} of the commits to push cannot go out as they are, the first is {first}. {} log lists every problem. The repair rewrites local commits, so leave it to the owner unless all unpushed commits, {} in all, are your own. If they are, run git reset --soft {theirs} and commit again only the files those commits changed",
-            errors.len(),
-            cahier(),
-            commits.len()
-        );
-        Ok(Some(blocked(BlockReason::BadCommit, detail, Vec::new())))
-    }
-
-    fn check(&self, commit: &str) -> anyhow::Result<Option<Outcome>> {
-        let snapshot = Snapshot::from_tree(self.git, commit, self.cfg)?;
-        let mut errors = entry::check(&snapshot, self.cfg)?.problems;
-        errors.retain(|problem| problem.level == Level::Error);
-        let Some(first) = errors.first() else {
-            return Ok(None);
-        };
-        let detail = format!(
-            "The check of {} finds {} errors, the first is {first}. Commit a fix on top",
-            short(commit),
-            errors.len()
-        );
-        let paths: BTreeSet<String> = errors.into_iter().filter_map(|error| error.path).collect();
-        let paths = paths.into_iter().collect();
-        Ok(Some(blocked(BlockReason::CheckFailed, detail, paths)))
-    }
-
-    /// Moves the branch, the index and the worktree from `old` to `new`, or changes nothing
-    fn move_to(&self, old: &str, new: &str, reflog: &str) -> anyhow::Result<Move> {
-        let guard = match Guard::acquire(self.git)? {
-            Ok(guard) => guard,
-            Err(detail) => return Ok(Move::Stopped(Outcome::Busy { detail })),
-        };
-        if let Some(stop) = off_branch(&guard.git, self.cfg)? {
-            return Ok(Move::Stopped(Outcome::Blocked(stop)));
-        }
-        if rev(&guard.git, "HEAD")?.as_deref() != Some(old) {
-            return Ok(Move::Elsewhere);
-        }
-        let dirty = |detail, paths| blocked(BlockReason::Dirty, detail, paths);
-        if let Some(detail) = unfinished(&guard.git, &staged(&guard.git)?)? {
-            return Ok(Move::Stopped(dirty(detail, Vec::new())));
-        }
-        let mut stop = None;
-        let edit = |index: &Git| {
-            let index = index.clone().limit(WORKTREE_LIMIT);
-            // read-tree takes a file for changed when its time is, and the code only says that some file differs
-            index.out(&["update-index", "-q", "--refresh"], Run::default())?;
-            let paths = in_the_way(&index, old, new)?;
-            if !paths.is_empty() {
-                let detail = format!(
-                    "Uncommitted work is in the way of {} in {}. Commit what is yours. Leave a file of another session alone, the sync goes on once that session commits it",
-                    short(new),
-                    paths.join(", ")
-                );
-                stop = Some(dirty(detail, paths));
-                bail!("Uncommitted work is in the way");
-            }
-            // refuses before it writes anything, for an edit made since or a file marked as unchanged
-            let out = index.out(&["read-tree", "-m", "-u", old, new], Run::default())?;
-            if out.code != 0 {
-                let detail = failure("git read-tree", &out);
-                stop = Some(dirty(detail.clone(), Vec::new()));
-                bail!(detail);
-            }
-            Ok(())
-        };
-        // exact, since every path that changes held what `old` has
-        let undo = |index: &Git| {
-            let index = index.clone().limit(WORKTREE_LIMIT);
-            index
-                .ok(&["read-tree", "-m", "-u", new, old])
-                .context("The worktree stays at the new commit")?;
-            Ok(())
-        };
-        let moved = guard.move_with(old, new, reflog, edit, undo);
-        if let Some(stop) = stop {
-            return Ok(Move::Stopped(stop));
-        }
-        match moved? {
-            Moved::Landed => {}
-            Moved::Elsewhere => return Ok(Move::Elsewhere),
-            Moved::Refused(why) => bail!(why),
-        }
-        // git checkout -b and git branch -m do not wait for the index, and what moved is the branch HEAD named then
-        if let Some(ours) = rev(&guard.git, &self.refs.local)?
-            && contains(&guard.git, &ours, new)?
-        {
-            return Ok(Move::Done);
-        }
-        let detail = format!(
-            "Another branch was checked out during the move, and {} is at {} in place of {}",
-            branch(&guard.git)?.as_deref().unwrap_or("a detached HEAD"),
-            short(new),
-            self.refs.local
-        );
-        let stop = blocked(BlockReason::HeadNotOnBranch, detail, Vec::new());
-        Ok(Move::Stopped(stop))
+        Err(Stop::blocked(BlockReason::Rewritten, detail, Vec::new()))
     }
 }
 
@@ -739,32 +579,4 @@ fn stamp(result: &anyhow::Result<()>) -> Stamp {
 
 fn short(sha: &str) -> &str {
     &sha[..8]
-}
-
-/// The paths that a move from `old` to `new` would write and that hold uncommitted work, staged, edited, deleted or
-/// untracked, where `index` is git with a refreshed index
-///
-/// read-tree refuses most of them itself, but it writes over ignored files and brings deleted ones back.
-fn in_the_way(index: &Git, old: &str, new: &str) -> anyhow::Result<Vec<String>> {
-    let list = |args: &[&str]| -> anyhow::Result<BTreeSet<String>> {
-        let out = index.ok_bytes(args, Run::default())?;
-        Ok(records(&out)?.into_iter().map(str::to_owned).collect())
-    };
-    let names = ["-z", "--name-only", "--no-renames"];
-    let changes = list(&[&["diff-tree", "-r"], &names[..], &[old, new]].concat())?;
-    let edited = list(&[&["diff-index"], &names[..], &[old]].concat())?;
-    let untracked = list(&["ls-files", "-z", "--others"])?;
-    // a file in place of a directory, or the other way around
-    let below = |path: &str, dir: &str| {
-        path.strip_prefix(dir)
-            .is_some_and(|rest| rest.starts_with('/'))
-    };
-    let blocks = |path: &str| {
-        let path = path.trim_end_matches('/');
-        changes
-            .iter()
-            .any(|change| change == path || below(change, path) || below(path, change))
-    };
-    let work = edited.union(&untracked);
-    Ok(work.filter(|path| blocks(path)).cloned().collect())
 }
