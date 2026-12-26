@@ -84,6 +84,24 @@ fn worktree_snapshot_includes_untracked_files() {
 }
 
 #[test]
+fn snapshot_of_a_commit_from_a_near_one() {
+    let repo = TestRepo::new();
+    for path in ["same.md", "changed.md", "removed.md", "notes.txt"] {
+        repo.write(path, "old\n");
+    }
+    let old = repo.commit_all("treewide: add the fixture");
+    repo.write("changed.md", "new\n");
+    repo.write("added.md", "new\n");
+    repo.write("notes.txt", "new\n");
+    std::fs::remove_file(repo.path().join("removed.md")).unwrap();
+    let new = repo.commit_all("treewide: change the fixture");
+    let (git, cfg) = (repo.runner(), config(&repo));
+    let of = |commit: &str| Snapshot::from_tree(&git, commit, &cfg).unwrap();
+    let files = ["added.md", "changed.md", "notes.txt", "removed.md"].map(str::to_owned);
+    assert!(of(&new).at(&git, &old, &files, &cfg).unwrap() == of(&old));
+}
+
+#[test]
 fn tree_snapshot_rejects_non_utf8_path() {
     let repo = TestRepo::new();
     let git = repo.runner();

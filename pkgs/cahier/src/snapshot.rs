@@ -83,6 +83,25 @@ impl Snapshot {
         Ok(Snapshot { files })
     }
 
+    /// The snapshot of `commit`, whose tree differs from this one in `files` alone
+    pub fn at(
+        &self,
+        git: &Git,
+        commit: &str,
+        files: &[String],
+        cfg: &Config,
+    ) -> anyhow::Result<Snapshot> {
+        let mut objects = git.objects()?;
+        let mut at = self.clone();
+        for path in files.iter().filter(|path| wanted(path, cfg)) {
+            match objects.read(&format!("{commit}:{path}"))? {
+                Some((kind, bytes)) if kind == "blob" => at.files.insert(path.clone(), bytes),
+                _ => at.files.remove(path),
+            };
+        }
+        Ok(at)
+    }
+
     /// Paths in byte order
     pub fn paths(&self) -> impl Iterator<Item = &str> {
         self.files.keys().map(String::as_str)

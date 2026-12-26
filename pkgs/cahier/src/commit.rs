@@ -570,7 +570,7 @@ impl Plan<'_> {
         if entries.is_empty() {
             return Ok(());
         }
-        let old = Snapshot::from_tree(self.git, &out.head, self.cfg)?;
+        let old = snapshot.at(self.git, &out.head, &files, self.cfg)?;
         // text HEAD holds anywhere is not new prose, so moving it warns about nothing
         let seen: HashSet<&str> = old
             .paths()

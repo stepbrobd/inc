@@ -33,6 +33,14 @@ impl Spelling {
 
     /// `lines` of a markdown text with every rewrite applied outside code, URLs and link targets
     pub fn fix_lines(&self, lines: &[&str]) -> Vec<String> {
+        // most texts have nothing to rewrite, and one pass over the whole is much faster than one for each line
+        // a word ends where a URL starts, even without a space between them
+        if !self
+            .any
+            .is_match(&lines.join("\n").replace("http", " http"))
+        {
+            return lines.iter().map(|&line| line.to_owned()).collect();
+        }
         let mut fixed: Vec<String> = lines.iter().map(|line| self.fix_line(line)).collect();
         // few texts change, and the parser is asked for those alone
         if fixed.iter().zip(lines).any(|(fixed, line)| fixed != line) {
@@ -189,6 +197,10 @@ mod tests {
         assert_eq!(
             spelling().fix_lines(&[&line]),
             [format!("whilehttps://example.com/{british}")]
+        );
+        assert_eq!(
+            spelling().fix_lines(&[&format!("{british}https://example.com")]),
+            ["whilehttps://example.com"]
         );
     }
 

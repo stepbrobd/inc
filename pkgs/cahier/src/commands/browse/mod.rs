@@ -23,6 +23,7 @@ use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{EnterAlternateScreen, enable_raw_mode};
 
+use super::spawn;
 use crate::cli::cahier;
 use crate::config::Config;
 use crate::exit::Exit;
@@ -137,20 +138,17 @@ fn edit(
     let mut shell = Command::new("sh");
     shell.arg("-c").arg(command).arg("sh");
     shell.arg(format!("+{line}")).arg(path);
-    // the editor inherits the signals that are blocked as it starts
-    sigterm().thread_unblock()?;
-    let child = shell.spawn();
-    sigterm().thread_block()?;
-    let status = child.and_then(|mut child| {
+    let status = spawn(&mut shell).and_then(|mut child| {
         EDITOR.store(child.id() as i32, Ordering::SeqCst);
         let status = child.wait();
         EDITOR.store(0, Ordering::SeqCst);
         status
     });
-    drop(lent);
     enable_raw_mode()?;
     execute!(io::stdout(), EnterAlternateScreen)?;
     terminal.clear()?;
+    // from here on SIGTERM finds the terminal as `restore` expects it
+    drop(lent);
     let failure = match status {
         Ok(status) if status.success() => return Ok(None),
         Ok(status) => status.to_string(),

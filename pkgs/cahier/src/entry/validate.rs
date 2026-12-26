@@ -416,12 +416,15 @@ pub(crate) fn valid_date(text: &str) -> bool {
 
 fn check_body(lines: &[&str], body: usize, cfg: &Config, out: &mut Report) {
     let mut found = 0;
+    let ranges = &cfg.schema.bad_code_points;
+    let ascii_is_fine = ranges.iter().all(|&(start, _)| start > 0x7f);
     for (i, line) in lines.iter().enumerate().skip(body) {
+        if ascii_is_fine && line.is_ascii() {
+            continue;
+        }
         for c in line.chars() {
             let point = u32::from(c);
-            let bad = cfg
-                .schema
-                .bad_code_points
+            let bad = ranges
                 .iter()
                 .any(|&(start, end)| (start..=end).contains(&point));
             if bad {
