@@ -98,7 +98,6 @@ let
             "highline" # Neptune Networks, New York City, 2 vCPU, 2GB RAM, 80GB Storage
             "kebnekaise" # Vultr, Stockholm, 2 vCPU, 4GB RAM, 80GB Storage
             "kongo" # Vultr, Tokyo, 2 vCPU, 4GB RAM, 80GB Storage
-            "lagern" # AWS, Zurich, T3.Large, 25GB Storage
             "lantau" # NetActuate, Hong Kong, 2 vCPU, 8GB RAM, 100GB Storage
             "montmartre" # Vultr, Paris, 4 vCPU, 8GB RAM, 160GB Storage
             "morasko" # POZMAN, Poznań, 2 vCPU, 8GB RAM, 50GB Storage
