@@ -200,7 +200,7 @@ visibility = "public"
 archived = true
 
 [repo."ranet3"]
-description = "forked from ranet3/ranet3"
+description = "high performance policy routed ipsec mesh sd-wan"
 visibility = "public"
 archived = false
 
@@ -331,7 +331,7 @@ visibility = "public"
 archived = false
 
 [repo."certmagic-s3"]
-description = "forked from ss098/certmagic-s3"
+description = "certmagic s3 storage with distributed locking"
 visibility = "public"
 archived = false
 
@@ -341,12 +341,12 @@ visibility = "public"
 archived = false
 
 [repo."colmena"]
-description = "forked from zhaofengli/colmena"
+description = "maintainer's experimental fork"
 visibility = "public"
 archived = false
 
 [repo."coq"]
-description = "forked from coq/coq"
+description = "forked from rocq-prover/rocq"
 visibility = "public"
 archived = false
 
@@ -421,7 +421,7 @@ visibility = "public"
 archived = false
 
 [repo."gvisor"]
-description = "forked from google/gvisor"
+description = "forked from gvisor/gvisor"
 visibility = "public"
 archived = false
 
@@ -486,7 +486,7 @@ visibility = "public"
 archived = false
 
 [repo."mas"]
-description = "forked from mac-cli/mas"
+description = "forked from mas-cli/mas"
 visibility = "public"
 archived = false
 
@@ -511,7 +511,7 @@ visibility = "public"
 archived = false
 
 [repo."nix-darwin"]
-description = "forked from lnl7/nix-darwin"
+description = "forked from nix-darwin/nix-darwin"
 visibility = "public"
 archived = false
 
@@ -601,7 +601,7 @@ visibility = "public"
 archived = false
 
 [repo."ring"]
-description = "forked from muhokama/ring"
+description = "forked from gskring/gskring"
 visibility = "public"
 archived = false
 
@@ -621,12 +621,12 @@ visibility = "public"
 archived = false
 
 [repo."things"]
-description = "forked from evanpurkhiser/things3-cloud"
+description = "things 3 cli over things cloud"
 visibility = "public"
 archived = false
 
 [repo."trex"]
-description = "forked from resprit/trex"
+description = "tmux-like terminal client for rex"
 visibility = "public"
 archived = false
 
