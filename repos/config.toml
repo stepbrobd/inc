@@ -199,6 +199,11 @@ description = "nixos image for oxide silo"
 visibility = "public"
 archived = true
 
+[repo."polyglot"]
+description = "trying to speak many configuration languages"
+visibility = "public"
+archived = false
+
 [repo."ranet3"]
 description = "high performance policy routed ipsec mesh sd-wan"
 visibility = "public"
