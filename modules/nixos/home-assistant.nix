@@ -18,6 +18,7 @@ in
       services.home-assistant = {
         config.default_config = { };
         config.homeassistant.time_zone = null;
+        config.homeassistant.auth_providers = [ ];
         config.auth_oidc = {
           client_id = "home-assistant";
           discovery_url = "https://${lib.blueprint.services.kanidm.domain}/oauth2/openid/home-assistant/.well-known/openid-configuration";
@@ -28,8 +29,6 @@ in
           features = {
             include_groups_scope = false;
             require_existing_user = true;
-            # TODO: drop after the first oidc login links the owner
-            automatic_user_linking = true;
           };
         };
 
