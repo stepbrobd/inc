@@ -119,9 +119,7 @@
         "flake-parts": [
           "parts"
         ],
-        "nixpkgs": [
-          "nixpkgs"
-        ],
+        "nixpkgs": "nixpkgs",
         "systems": [
           "systems"
         ],
@@ -541,6 +539,22 @@
     },
     "nixpkgs": {
       "locked": {
+        "lastModified": 1798068300,
+        "narHash": "sha256-gQyrbvlxBSmtljjImLfVQ4Lwve2byQSWufjuZJlOPIM=",
+        "owner": "nixos",
+        "repo": "nixpkgs",
+        "rev": "4365aeb21ac258ef204a20bb47ad3c797ffdca85",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nixos",
+        "repo": "nixpkgs",
+        "rev": "4365aeb21ac258ef204a20bb47ad3c797ffdca85",
+        "type": "github"
+      }
+    },
+    "nixpkgs_2": {
+      "locked": {
         "lastModified": 1798319334,
         "narHash": "sha256-3whncYgVJ5yzKBERW7dnFlJF4hLNHFHk1kgbXEwFkIE=",
         "owner": "nixos",
@@ -703,7 +717,7 @@
         "llm": "llm",
         "mango": "mango",
         "niks3": "niks3",
-        "nixpkgs": "nixpkgs",
+        "nixpkgs": "nixpkgs_2",
         "nixvim": "nixvim",
         "parts": "parts",
         "ranet3": "ranet3",
