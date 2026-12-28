@@ -103,6 +103,8 @@ in
 
           "caddy.users" = { };
 
+          "home-assistant.users" = { };
+
           "mcp.users" = { };
         };
 
@@ -136,6 +138,8 @@ in
               "vaultwarden.users"
 
               "caddy.users"
+
+              "home-assistant.users"
 
               "mcp.users"
             ];
@@ -226,6 +230,19 @@ in
             originLanding = "https://${lib.blueprint.services.neogrok.domain}/";
             preferShortUsername = true;
             scopeMaps."caddy.users" = [
+              "openid"
+              "email"
+              "profile"
+            ];
+          };
+
+          home-assistant = {
+            displayName = "Home Assistant";
+            public = true;
+            originUrl = "https://${lib.blueprint.services.home-assistant.domain}/auth/oidc/callback";
+            originLanding = "https://${lib.blueprint.services.home-assistant.domain}/auth/oidc/welcome";
+            preferShortUsername = true;
+            scopeMaps."home-assistant.users" = [
               "openid"
               "email"
               "profile"
