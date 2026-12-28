@@ -55,7 +55,8 @@
     autopilot.inputs.systems.follows = "systems";
     # b
     bun2nix.url = "github:nix-community/bun2nix";
-    bun2nix.inputs.nixpkgs.follows = "nixpkgs";
+    # TODO: zig 0.15 breaks with clang 23 on darwin
+    bun2nix.inputs.nixpkgs.url = "github:nixos/nixpkgs/4365aeb21ac258ef204a20bb47ad3c797ffdca85";
     bun2nix.inputs.systems.follows = "systems";
     bun2nix.inputs.flake-parts.follows = "parts";
     bun2nix.inputs.treefmt-nix.follows = "treefmt";
