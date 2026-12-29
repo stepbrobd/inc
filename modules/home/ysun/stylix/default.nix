@@ -69,6 +69,6 @@
     noctalia.enable = false;
 
     # unused
-    river.enable = false;
+    river-classic.enable = false;
   };
 }
