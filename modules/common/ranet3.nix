@@ -156,6 +156,7 @@ in
           announce = [ ipam4 ipam6 ] ++ lib.optional isServer host.ranet.gravity.prefix;
         };
         cap.transit = lib.mkIf isServer { };
+        cap.exit = lib.mkIf (!hasTag "router") { fallback = "uplink"; };
         cap.babel.cost.extra.foreign = 32;
         cap.crypto.ike = {
           sig = [ "mldsa87" "ed25519" ];
