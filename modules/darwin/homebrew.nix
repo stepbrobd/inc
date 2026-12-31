@@ -61,7 +61,6 @@ in
       "loop"
       "obs"
       "osu"
-      "passepartout"
       "slack"
       "stats"
       "tailscale-app"
