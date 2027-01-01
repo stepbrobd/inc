@@ -41,6 +41,9 @@ in
     "net.ipv4.conf.${interface}.arp_announce" = 2;
   };
 
+  # no direct session of ranet3 over the peering lan
+  networking.ranet3.settings.link.direct.exclude = [ interface ];
+
   services.bird.settings.protocol.bgp = {
     kentix14 = peer "upstream4" "ipv4" "185.0.24.1" 40115;
     kentix16 = peer "upstream6" "ipv6" "2001:7f8:aa::1" 40115;
